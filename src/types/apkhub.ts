@@ -1,0 +1,154 @@
+export interface AuthUser {
+  id: number;
+  uid: string;
+  email: string;
+  name: string;
+  avatarUrl: string;
+  role: 'visitor' | 'developer' | 'admin' | string;
+  isSuspended: boolean;
+  developerId: number | null;
+  developerUsername: string | null;
+  githubConnected: boolean;
+  githubLogin: string | null;
+}
+
+export interface Category {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  iconName: string;
+  sortOrder: number;
+}
+
+export interface VerificationSummary {
+  githubConnected: boolean;
+  repositoryVerified: boolean;
+  platformReviewed: boolean;
+}
+
+export interface AppCardItem {
+  id: number;
+  slug: string;
+  name: string;
+  packageName: string;
+  shortDescription: string;
+  iconUrl: string;
+  latestVersionName: string;
+  latestVersionCode: number;
+  downloadCount: number;
+  isDemo: boolean;
+  publishedAt: string | null;
+  updatedAt: string;
+  category: { id: number; name: string; slug: string } | null;
+  developer: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    isVerified: boolean;
+  } | null;
+  verification: VerificationSummary;
+  featured: { label: string; position: number } | null;
+  tags: Array<{ name: string; slug: string }>;
+}
+
+export interface ApkAssetItem {
+  id: number;
+  fileName: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  apkFileSha256: string;
+  signingCertificateSha256: string;
+  signingIdentityChanged: boolean;
+  packageName: string;
+  versionName: string;
+  versionCode: number;
+  minSdk: number;
+  targetSdk: number;
+  architecture: 'universal' | 'arm64-v8a' | 'armeabi-v7a' | 'x86_64' | 'x86' | string;
+}
+
+export interface ReleaseItem {
+  id: number;
+  tagName: string;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string | null;
+  githubReleaseUrl: string;
+  isPrerelease: boolean;
+  isDeletedUpstream: boolean;
+  isLatest: boolean;
+  assets: ApkAssetItem[];
+}
+
+export interface AppDetailData extends AppCardItem {
+  fullDescription: string;
+  websiteUrl: string;
+  privacyPolicyUrl: string;
+  supportUrl: string;
+  developer: {
+    id: number;
+    username: string;
+    displayName: string;
+    bio: string;
+    websiteUrl: string;
+    avatarUrl: string;
+    isVerified: boolean;
+  } | null;
+  repository: {
+    fullName: string;
+    htmlUrl: string;
+    stargazersCount: number;
+    defaultBranch: string;
+    lastSyncedAt: string | null;
+  } | null;
+  screenshots: Array<{
+    id: number;
+    imageUrl: string;
+    caption: string;
+    sortOrder: number;
+  }>;
+  releases: ReleaseItem[];
+}
+
+export interface DeveloperProfileData {
+  developer: {
+    id: number;
+    username: string;
+    displayName: string;
+    bio: string;
+    websiteUrl: string;
+    avatarUrl: string;
+    isVerified: boolean;
+    createdAt: string;
+    verification: {
+      githubConnected: boolean;
+      identityVerified: boolean;
+    };
+  };
+  apps: AppCardItem[];
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export function formatDate(dateStr: string | null | undefined): string {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}

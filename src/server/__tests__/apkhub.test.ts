@@ -1,0 +1,186 @@
+import crypto from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import type { Request, Response } from 'express';
+import {
+  createOAuthState,
+  decryptSecret,
+  encryptSecret,
+  signSessionToken,
+  verifyGitHubWebhookSignature,
+  verifyOAuthState,
+  verifySessionToken,
+} from '../crypto.ts';
+import {
+  detectArchitecture,
+  extractSha256FromGitHubDigest,
+  isSupportedApkAsset,
+  isTrustedGitHubDownloadUrl,
+  parseVersionInfo,
+} from '../apkMetadata.ts';
+import { clearRateLimitBuckets, createRateLimiter } from '../rateLimit.ts';
+import { requireAdmin, type AuthRequest } from '../authMiddleware.ts';
+
+describe('APKHub Cryptographic & OAuth Security', () => {
+  it('validates OAuth state and rejects tampered state', () => {
+    const state = createOAuthState(42);
+    const ok = verifyOAuthState(state);
+    expect(ok.valid).toBe(true);
+    expect(ok.userId).toBe(42);
+
+    const tampered = `${state.split('.')[0]}.invalidSig`;
+    expect(verifyOAuthState(tampered).valid).toBe(false);
+    expect(verifyOAuthState('malformed').valid).toBe(false);
+  });
+
+  it('encrypts and decrypts GitHub tokens without exposing plaintext', () => {
+    const token = 'gho_secret_token_value_12345';
+    const encrypted = encryptSecret(token);
+    expect(encrypted).not.toContain(token);
+    expect(decryptSecret(encrypted)).toBe(token);
+  });
+
+  it('signs and verifies session bearer tokens', () => {
+    const jwt = signSessionToken({ userId: 7, uid: 'github:1001', role: 'developer' });
+    const verified = verifySessionToken(jwt);
+    expect(verified).not.toBeNull();
+    expect(verified?.userId).toBe(7);
+    expect(verified?.role).toBe('developer');
+    expect(verifySessionToken(`${jwt}tampered`)).toBeNull();
+  });
+
+  it('verifies valid GitHub webhook HMAC-SHA256 signatures and rejects invalid ones', () => {
+    const secret = 'whsec_test_secret_123';
+    const rawBody = Buffer.from(
+      JSON.stringify({ action: 'published', repository: { id: 123 }, release: { id: 456, tag_name: 'v1.0.0' } }),
+      'utf8'
+    );
+    const validSig = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+
+    expect(verifyGitHubWebhookSignature(rawBody, validSig, secret)).toBe(true);
+    expect(verifyGitHubWebhookSignature(rawBody, 'sha256=deadbeef', secret)).toBe(false);
+    expect(verifyGitHubWebhookSignature(Buffer.from('tampered'), validSig, secret)).toBe(false);
+    expect(verifyGitHubWebhookSignature(rawBody, undefined, secret)).toBe(false);
+  });
+});
+
+describe('APK Asset Detection, Architecture Parsing & SSRF Guards', () => {
+  it('accepts .apk binaries and rejects .aab, source zips, and mapping files', () => {
+    expect(isSupportedApkAsset('app-release.apk')).toBe(true);
+    expect(isSupportedApkAsset('my-app-arm64-v8a-release.apk')).toBe(true);
+    expect(isSupportedApkAsset('app-release.aab')).toBe(false);
+    expect(isSupportedApkAsset('mapping.txt')).toBe(false);
+    expect(isSupportedApkAsset('native-debug-symbols.zip')).toBe(false);
+    expect(isSupportedApkAsset('app-release-mapping.apk')).toBe(false);
+    expect(isSupportedApkAsset('checksums.sha256')).toBe(false);
+  });
+
+  it('detects Android ABI architecture variants accurately', () => {
+    expect(detectArchitecture('pocketgit-arm64-v8a.apk')).toBe('arm64-v8a');
+    expect(detectArchitecture('pocketgit-armeabi-v7a.apk')).toBe('armeabi-v7a');
+    expect(detectArchitecture('pocketgit-x86_64.apk')).toBe('x86_64');
+    expect(detectArchitecture('pocketgit-universal-release.apk')).toBe('universal');
+  });
+
+  it('parses versionName and numeric versionCode from release tags', () => {
+    expect(parseVersionInfo('v1.4.2')).toEqual({ versionName: '1.4.2', versionCode: 10402 });
+    expect(parseVersionInfo('2.1.0')).toEqual({ versionName: '2.1.0', versionCode: 20100 });
+  });
+
+  it('extracts valid 64-char SHA-256 digests and rejects malformed digests', () => {
+    const validHex = 'a'.repeat(64);
+    expect(extractSha256FromGitHubDigest(`sha256:${validHex}`)).toBe(validHex);
+    expect(extractSha256FromGitHubDigest('sha256:short')).toBe('');
+  });
+
+  it('allows trusted GitHub HTTPS asset URLs and blocks SSRF targets', () => {
+    expect(
+      isTrustedGitHubDownloadUrl('https://github.com/owner/repo/releases/download/v1.0.0/app.apk')
+    ).toBe(true);
+    expect(
+      isTrustedGitHubDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset/123')
+    ).toBe(true);
+    expect(isTrustedGitHubDownloadUrl('http://127.0.0.1:3000/app.apk')).toBe(false);
+    expect(isTrustedGitHubDownloadUrl('https://169.254.169.254/latest/meta-data')).toBe(false);
+    expect(isTrustedGitHubDownloadUrl('https://evil.example.com/fake.apk')).toBe(false);
+  });
+});
+
+describe('Rate Limiting & RBAC Authorization Guards', () => {
+  it('enforces per-IP rate limits with 429 response', () => {
+    clearRateLimitBuckets();
+    const limiter = createRateLimiter({ windowMs: 60000, maxRequests: 2, keyPrefix: 'test' });
+    const req = { ip: '198.51.100.10', headers: {} } as unknown as Request;
+
+    const makeRes = () => {
+      const headers: Record<string, string> = {};
+      return {
+        statusCode: 200,
+        body: null as unknown,
+        setHeader: (k: string, v: string) => {
+          headers[k] = v;
+        },
+        status: function (code: number) {
+          this.statusCode = code;
+          return this;
+        },
+        json: function (payload: unknown) {
+          this.body = payload;
+          return this;
+        },
+      };
+    };
+
+    const next = vi.fn();
+    limiter(req, makeRes() as unknown as Response, next);
+    limiter(req, makeRes() as unknown as Response, next);
+    expect(next).toHaveBeenCalledTimes(2);
+
+    const thirdRes = makeRes();
+    limiter(req, thirdRes as unknown as Response, next);
+    expect(thirdRes.statusCode).toBe(429);
+  });
+
+  it('blocks non-admin developers from admin endpoints and allows admins', () => {
+    const devReq = {
+      currentUser: {
+        id: 1,
+        uid: 'u1',
+        email: 'dev@example.com',
+        name: 'Dev',
+        avatarUrl: '',
+        role: 'developer',
+        isSuspended: false,
+        developerId: 1,
+        developerUsername: 'dev',
+        githubConnected: true,
+        githubLogin: 'dev',
+      },
+    } as AuthRequest;
+
+    const resMock: {
+      statusCode: number;
+      status: (code: number) => typeof resMock;
+      json: (body: unknown) => unknown;
+    } = {
+      statusCode: 200,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body: unknown) {
+        return body;
+      },
+    };
+
+    const next = vi.fn();
+    requireAdmin(devReq, resMock as unknown as Response, next);
+    expect(resMock.statusCode).toBe(403);
+    expect(next).not.toHaveBeenCalled();
+
+    const adminReq = {
+      currentUser: { ...devReq.currentUser!, role: 'admin' },
+    } as AuthRequest;
+    requireAdmin(adminReq, resMock as unknown as Response, next);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+});

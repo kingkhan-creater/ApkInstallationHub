@@ -1,0 +1,6 @@
+{
+  "name": "APKHub — Independent Android APK Distribution",
+  "description": "Discover and download verified Android APKs directly from independent developers' GitHub Releases with SHA-256 verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
