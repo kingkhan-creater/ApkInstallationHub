@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { eq } from 'drizzle-orm';
-import { getAdminAuth } from '../lib/firebase-admin.ts';
+import { verifyFirebaseIdToken } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { developers, githubAccounts, users } from '../db/schema.ts';
 import { verifySessionToken } from './crypto.ts';
@@ -132,7 +132,7 @@ async function resolveUserFromRequest(req: Request): Promise<AuthenticatedUser |
   // 2. Check Firebase ID token if Bearer token provided
   if (bearerToken) {
     try {
-      const decoded = await getAdminAuth().verifyIdToken(bearerToken);
+      const decoded = await verifyFirebaseIdToken(bearerToken);
       const userRow = await syncFirebaseUserToDb({
         uid: decoded.uid,
         email: decoded.email || `${decoded.uid}@firebase.local`,

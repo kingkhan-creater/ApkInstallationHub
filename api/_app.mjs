@@ -882,8 +882,7 @@ function createRateLimiter(options) {
 import { eq as eq2 } from "drizzle-orm";
 
 // src/lib/firebase-admin.ts
-import { initializeApp, getApps } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
+import crypto3 from "node:crypto";
 
 // firebase-applet-config.json
 var firebase_applet_config_default = {
@@ -899,17 +898,96 @@ var firebase_applet_config_default = {
 };
 
 // src/lib/firebase-admin.ts
-var cachedAuth = null;
-function getAdminAuth() {
-  if (!cachedAuth) {
-    if (!getApps().length) {
-      initializeApp({
-        projectId: firebase_applet_config_default.projectId
-      });
-    }
-    cachedAuth = getAuth();
+var FIREBASE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+var certCache = null;
+function parseMaxAgeSeconds(cacheControl) {
+  if (!cacheControl) return 300;
+  const match = cacheControl.match(/max-age=(\d+)/i);
+  if (!match) return 300;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 300;
+}
+async function fetchFirebasePublicCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && certCache && certCache.expiresAt > now) {
+    return certCache.certs;
   }
-  return cachedAuth;
+  const res = await fetch(FIREBASE_CERTS_URL, {
+    headers: { Accept: "application/json" }
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase public certificates (${res.status})`);
+  }
+  const certs = await res.json();
+  const maxAge = parseMaxAgeSeconds(res.headers.get("cache-control"));
+  certCache = {
+    certs,
+    expiresAt: now + maxAge * 1e3
+  };
+  return certs;
+}
+async function verifyFirebaseIdToken(idToken) {
+  if (!idToken || typeof idToken !== "string") {
+    throw new Error("Firebase ID token is required.");
+  }
+  const parts = idToken.split(".");
+  if (parts.length !== 3) {
+    throw new Error("Invalid Firebase ID token format.");
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+  if (!headerB64 || !payloadB64 || !signatureB64) {
+    throw new Error("Malformed Firebase ID token segments.");
+  }
+  const header = JSON.parse(Buffer.from(headerB64, "base64url").toString("utf8"));
+  if (header.alg !== "RS256") {
+    throw new Error("Unsupported Firebase token algorithm.");
+  }
+  if (!header.kid || typeof header.kid !== "string") {
+    throw new Error("Firebase ID token missing key identifier.");
+  }
+  let certs = await fetchFirebasePublicCerts(false);
+  let cert = certs[header.kid];
+  if (!cert) {
+    certs = await fetchFirebasePublicCerts(true);
+    cert = certs[header.kid];
+  }
+  if (!cert) {
+    throw new Error("Unknown Firebase token signing key.");
+  }
+  const verifier = crypto3.createVerify("RSA-SHA256");
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signatureValid = verifier.verify(cert, Buffer.from(signatureB64, "base64url"));
+  if (!signatureValid) {
+    throw new Error("Invalid Firebase ID token signature.");
+  }
+  const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+  const projectId = firebase_applet_config_default.projectId;
+  const nowSeconds = Math.floor(Date.now() / 1e3);
+  if (payload.aud !== projectId) {
+    throw new Error("Firebase token audience mismatch.");
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error("Firebase token issuer mismatch.");
+  }
+  if (typeof payload.exp !== "number" || payload.exp <= nowSeconds) {
+    throw new Error("Firebase ID token has expired.");
+  }
+  if (typeof payload.iat !== "number" || payload.iat > nowSeconds + 300) {
+    throw new Error("Firebase ID token issued-at claim is invalid.");
+  }
+  if (typeof payload.auth_time === "number" && payload.auth_time > nowSeconds + 300) {
+    throw new Error("Firebase ID token auth_time claim is invalid.");
+  }
+  if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128) {
+    throw new Error("Firebase ID token subject claim is invalid.");
+  }
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === "string" ? payload.email : void 0,
+    name: typeof payload.name === "string" ? payload.name : void 0,
+    picture: typeof payload.picture === "string" ? payload.picture : void 0
+  };
 }
 
 // src/server/authMiddleware.ts
@@ -988,7 +1066,7 @@ async function resolveUserFromRequest(req) {
   }
   if (bearerToken) {
     try {
-      const decoded = await getAdminAuth().verifyIdToken(bearerToken);
+      const decoded = await verifyFirebaseIdToken(bearerToken);
       const userRow = await syncFirebaseUserToDb({
         uid: decoded.uid,
         email: decoded.email || `${decoded.uid}@firebase.local`,
@@ -1518,7 +1596,7 @@ authRoutes.post("/firebase", authRateLimiter, async (req, res) => {
     if (!idToken) {
       return res.status(400).json({ error: "Firebase ID token is required." });
     }
-    const decoded = await getAdminAuth().verifyIdToken(idToken);
+    const decoded = await verifyFirebaseIdToken(idToken);
     const userRow = await syncFirebaseUserToDb({
       uid: decoded.uid,
       email: decoded.email || `${decoded.uid}@firebase.local`,
@@ -1848,7 +1926,7 @@ async function handleGitHubOAuthCallback(req, res) {
 }
 
 // src/server/routes/developerRoutes.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import express3 from "express";
 import { and as and2, desc as desc3, eq as eq6, inArray as inArray2, sql as sql2 } from "drizzle-orm";
 
@@ -2297,7 +2375,7 @@ developerRoutes.post("/apps", async (req, res) => {
     if (existingSlug[0]) {
       slug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
     }
-    const webhookSecret = crypto3.randomBytes(24).toString("hex");
+    const webhookSecret = crypto4.randomBytes(24).toString("hex");
     const [createdApp] = await db.insert(apps).values({
       developerId: user.developerId,
       categoryId: categoryId || null,
@@ -2502,7 +2580,7 @@ developerRoutes.post("/apps/:id/webhook-secret", async (req, res) => {
     if (!appRow) {
       return res.status(404).json({ error: "App not found or access denied." });
     }
-    const newSecret = crypto3.randomBytes(24).toString("hex");
+    const newSecret = crypto4.randomBytes(24).toString("hex");
     await db.update(appRepositories).set({ webhookSecretEncrypted: encryptSecret(newSecret), updatedAt: /* @__PURE__ */ new Date() }).where(eq6(appRepositories.appId, appId));
     res.json({ webhookSecret: newSecret });
   } catch (error) {
