@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build:api": "esbuild src/server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
+    "build:api": "esbuild src/server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/_app.mjs",
     "build": "npm run build:api && vite build",
     "start": "node server.ts",
     "preview": "vite preview",

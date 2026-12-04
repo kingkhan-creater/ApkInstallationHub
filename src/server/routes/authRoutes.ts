@@ -1,8 +1,10 @@
-import { Router } from 'express';
+import express from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { developers, developerVerifications, githubAccounts, users } from '../../db/schema.ts';
-import { adminAuth } from '../../lib/firebase-admin.ts';
+import { getAdminAuth } from '../../lib/firebase-admin.ts';
+
+const { Router } = express;
 import {
   createOAuthState,
   encryptSecret,
@@ -62,7 +64,7 @@ authRoutes.post('/firebase', authRateLimiter, async (req, res) => {
     if (!idToken) {
       return res.status(400).json({ error: 'Firebase ID token is required.' });
     }
-    const decoded = await adminAuth.verifyIdToken(idToken);
+    const decoded = await getAdminAuth().verifyIdToken(idToken);
     const userRow = await syncFirebaseUserToDb({
       uid: decoded.uid,
       email: decoded.email || `${decoded.uid}@firebase.local`,

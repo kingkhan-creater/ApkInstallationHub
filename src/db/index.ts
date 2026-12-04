@@ -1,9 +1,12 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
+import pg from 'pg';
+import type { Pool as PoolType } from 'pg';
 import * as schema from './schema.ts';
 
+const { Pool } = pg;
+
 declare global {
-  var _postgresPool: Pool | undefined;
+  var _postgresPool: PoolType | undefined;
 }
 
 function shouldUseSsl(host: string | undefined): boolean {
@@ -31,7 +34,7 @@ export const createPool = () => {
       connectionTimeoutMillis: 15000,
     });
 
-    global._postgresPool.on('error', (err) => {
+    global._postgresPool.on('error', (err: Error) => {
       console.error('Unexpected error on idle SQL pool client:', err);
     });
   }

@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import express from 'express';
+const { Router } = express;
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { ensureSeeded } from '../../db/seed.ts';

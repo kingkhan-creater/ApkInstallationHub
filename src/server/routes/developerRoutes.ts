@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { Router } from 'express';
+import express from 'express';
+const { Router } = express;
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {

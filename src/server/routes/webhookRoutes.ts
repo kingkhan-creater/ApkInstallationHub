@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import express from 'express';
+const { Router } = express;
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { appRepositories, apps, auditLogs, githubAccounts, releases } from '../../db/schema.ts';
