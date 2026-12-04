@@ -78,7 +78,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const origin = event.origin;
-      if (!origin.endsWith('.run.app') && !origin.includes('localhost')) {
+      const isAllowed =
+        origin === window.location.origin ||
+        origin.endsWith('.run.app') ||
+        origin.endsWith('.vercel.app') ||
+        origin.includes('localhost');
+      if (!isAllowed) {
         return;
       }
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
@@ -108,6 +113,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(res.user);
       return res.user;
     } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Add "${window.location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized domains to enable Google Sign-In.`
+        );
+        return null;
+      }
       const message = err instanceof Error ? err.message : 'Google Sign-In failed.';
       setAuthError(message);
       return null;

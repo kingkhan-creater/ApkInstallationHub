@@ -10,6 +10,22 @@ import { webhookRoutes } from './routes/webhookRoutes.ts';
 import { adminRoutes } from './routes/adminRoutes.ts';
 import { createRateLimiter } from './rateLimit.ts';
 
+function getAppBaseUrl(): string {
+  const envUrl = process.env.APP_URL?.trim();
+  if (envUrl && envUrl !== 'MY_APP_URL') {
+    return envUrl.replace(/\/+$/, '');
+  }
+  const vercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  if (vercelProd) {
+    return `https://${vercelProd.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`;
+  }
+  const vercelUrl = process.env.VERCEL_URL?.trim();
+  if (vercelUrl) {
+    return `https://${vercelUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`;
+  }
+  return 'http://localhost:3000';
+}
+
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
@@ -32,7 +48,11 @@ export function createApp() {
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'apkhub' });
+    res.json({
+      status: 'ok',
+      service: 'apkhub',
+      dbConfigured: Boolean(process.env.SQL_HOST),
+    });
   });
 
   // GitHub OAuth Popup Callbacks (both with and without trailing slash)
@@ -46,20 +66,14 @@ export function createApp() {
 
   // SEO: robots.txt and dynamic sitemap.xml
   app.get('/robots.txt', (_req, res) => {
-    const baseUrl = (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-      ? process.env.APP_URL
-      : 'http://localhost:3000'
-    ).replace(/\/+$/, '');
+    const baseUrl = getAppBaseUrl();
     res.type('text/plain').send(
       `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /admin\nDisallow: /api/\nSitemap: ${baseUrl}/sitemap.xml\n`
     );
   });
 
   app.get('/sitemap.xml', async (_req, res) => {
-    const baseUrl = (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-      ? process.env.APP_URL
-      : 'http://localhost:3000'
-    ).replace(/\/+$/, '');
+    const baseUrl = getAppBaseUrl();
     try {
       const [publishedApps, activeDevs] = await Promise.all([
         db.select({ slug: apps.slug, updatedAt: apps.updatedAt }).from(apps).where(eq(apps.status, 'published')),
@@ -88,6 +102,13 @@ export function createApp() {
         .type('application/xml')
         .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${baseUrl}/</loc></url></urlset>`);
     }
+  });
+
+  // Global JSON error handler so API errors never fall back to non-JSON HTML responses
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('Unhandled Express error:', err);
+    if (res.headersSent) return;
+    res.status(500).json({ error: 'Internal server error.' });
   });
 
   return app;

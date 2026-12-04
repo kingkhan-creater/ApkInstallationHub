@@ -108,6 +108,11 @@ async function serializeAppCards(appRows: Array<typeof apps.$inferSelect>) {
 // GET /api/categories
 publicRoutes.get('/categories', async (_req, res) => {
   try {
+    if (!process.env.SQL_HOST) {
+      return res.status(503).json({
+        error: 'Database is not configured. Add SQL_HOST, SQL_DB_NAME, SQL_USER, and SQL_PASSWORD in environment variables.',
+      });
+    }
     await ensureSeeded();
     const rows = await db.select().from(categories).orderBy(categories.sortOrder, categories.name);
     res.json({ categories: rows });
@@ -120,6 +125,11 @@ publicRoutes.get('/categories', async (_req, res) => {
 // GET /api/home — curated home feed for public landing page
 publicRoutes.get('/home', async (_req, res) => {
   try {
+    if (!process.env.SQL_HOST) {
+      return res.status(503).json({
+        error: 'Database is not configured yet. Add SQL_HOST, SQL_DB_NAME, SQL_USER, and SQL_PASSWORD in Vercel Environment Variables and push the Drizzle schema.',
+      });
+    }
     await ensureSeeded();
     const publishedFilter = eq(apps.status, 'published');
 
