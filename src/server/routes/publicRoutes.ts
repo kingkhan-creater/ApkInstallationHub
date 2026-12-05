@@ -38,6 +38,16 @@ const reportRateLimiter = createRateLimiter({
   keyPrefix: 'report-submit',
 });
 
+publicRoutes.use((_req, res, next) => {
+  if (!process.env.SQL_HOST) {
+    return res.status(503).json({
+      error:
+        'Database is not configured yet. Add SQL_HOST, SQL_DB_NAME, SQL_USER, and SQL_PASSWORD in Vercel Environment Variables and push the Drizzle schema.',
+    });
+  }
+  return next();
+});
+
 async function serializeAppCards(appRows: Array<typeof apps.$inferSelect>) {
   if (appRows.length === 0) return [];
   const appIds = appRows.map((a) => a.id);

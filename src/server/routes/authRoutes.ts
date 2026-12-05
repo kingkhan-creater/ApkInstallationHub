@@ -64,7 +64,22 @@ authRoutes.post('/firebase', authRateLimiter, async (req, res) => {
     if (!idToken) {
       return res.status(400).json({ error: 'Firebase ID token is required.' });
     }
-    const decoded = await verifyFirebaseIdToken(idToken);
+
+    let decoded;
+    try {
+      decoded = await verifyFirebaseIdToken(idToken);
+    } catch (verifyErr) {
+      console.error('Firebase token verification error:', verifyErr);
+      return res.status(401).json({ error: 'Unable to verify Google Sign-In session.' });
+    }
+
+    if (!process.env.SQL_HOST) {
+      return res.status(503).json({
+        error:
+          'Google Sign-In verified, but the database is not configured yet. Add SQL_HOST, SQL_DB_NAME, SQL_USER, and SQL_PASSWORD in Vercel Environment Variables.',
+      });
+    }
+
     const userRow = await syncFirebaseUserToDb({
       uid: decoded.uid,
       email: decoded.email || `${decoded.uid}@firebase.local`,
@@ -104,8 +119,8 @@ authRoutes.post('/firebase', authRateLimiter, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('POST /api/auth/firebase error:', error);
-    res.status(401).json({ error: 'Unable to verify Google Sign-In session.' });
+    console.error('POST /api/auth/firebase DB error:', error);
+    res.status(500).json({ error: 'Database error while saving your sign-in session. Verify SQL_* variables and schema.' });
   }
 });
 
@@ -141,6 +156,11 @@ authRoutes.get('/github/url', authRateLimiter, optionalAuth, (req: AuthRequest, 
 // POST /api/auth/github/pat — connect GitHub account via Personal Access Token (verified live with api.github.com)
 authRoutes.post('/github/pat', authRateLimiter, optionalAuth, async (req: AuthRequest, res) => {
   try {
+    if (!process.env.SQL_HOST) {
+      return res.status(503).json({
+        error: 'Database is not configured yet. Add SQL_HOST, SQL_DB_NAME, SQL_USER, and SQL_PASSWORD in Vercel Environment Variables.',
+      });
+    }
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
     if (!token || token.length < 10) {
       return res.status(400).json({ error: 'Please provide a valid GitHub Personal Access Token.' });
@@ -365,33 +385,57 @@ export async function upsertGitHubAccountForUser(params: {
   };
 }
 
-// OAuth popup callback handler (registered on /auth/github/callback and /auth/github/callback/)
+// OAuth popup / redirect callback handler (registered on /auth/github/callback and /auth/github/callback/)
 export async function handleGitHubOAuthCallback(req: AuthRequest, res: import('express').Response) {
   const code = typeof req.query.code === 'string' ? req.query.code : '';
   const state = typeof req.query.state === 'string' ? req.query.state : '';
 
   const renderResultPage = (ok: boolean, message: string, token?: string) => {
     const safeMsg = message.replace(/[<>&'"]/g, '');
+    const payload = {
+      type: ok ? 'OAUTH_AUTH_SUCCESS' : 'OAUTH_AUTH_ERROR',
+      token: token || null,
+      error: ok ? null : safeMsg,
+    };
+    const fallbackPath = ok
+      ? '/dashboard'
+      : `/login?authError=${encodeURIComponent(safeMsg)}`;
+
     res.status(ok ? 200 : 400).send(`<!doctype html>
 <html>
   <head><title>GitHub Authentication — APKHub</title></head>
   <body style="font-family: system-ui, sans-serif; padding: 32px; text-align: center; color: #0f172a;">
     <p>${safeMsg}</p>
     <script>
-      if (window.opener) {
-        window.opener.postMessage(${JSON.stringify({
-          type: ok ? 'OAUTH_AUTH_SUCCESS' : 'OAUTH_AUTH_ERROR',
-          token: token || null,
-          error: ok ? null : safeMsg,
-        })}, '*');
-        window.close();
-      } else {
-        window.location.href = '/dashboard';
-      }
+      (function () {
+        var data = ${JSON.stringify(payload)};
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            var ch = new BroadcastChannel('apkhub_oauth');
+            ch.postMessage(data);
+            ch.close();
+          }
+        } catch (e) {}
+        if (window.opener) {
+          try {
+            window.opener.postMessage(data, '*');
+          } catch (e) {}
+          window.close();
+        } else {
+          window.location.replace(${JSON.stringify(fallbackPath)});
+        }
+      })();
     </script>
   </body>
 </html>`);
   };
+
+  if (!process.env.SQL_HOST) {
+    return renderResultPage(
+      false,
+      'Database is not configured on this deployment yet. Add SQL_HOST, SQL_DB_NAME, SQL_USER, and SQL_PASSWORD in Vercel Environment Variables.'
+    );
+  }
 
   if (!code || !state) {
     return renderResultPage(false, "We couldn't connect your GitHub account. Missing authorization code.");

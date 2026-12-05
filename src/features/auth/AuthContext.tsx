@@ -74,8 +74,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshSession]);
 
-  // Listen for OAuth popup completion via postMessage
+  // Listen for OAuth popup completion via postMessage and BroadcastChannel
   useEffect(() => {
+    const applyOAuthMessage = (data: { type?: string; token?: string | null; error?: string | null } | null) => {
+      if (!data) return;
+      if (data.type === 'OAUTH_AUTH_SUCCESS') {
+        if (typeof data.token === 'string' && data.token) {
+          setApiToken(data.token);
+        }
+        setAuthError(null);
+        refreshSession();
+      } else if (data.type === 'OAUTH_AUTH_ERROR') {
+        setAuthError(data.error || "We couldn't connect your GitHub account. Please try again.");
+      }
+    };
+
     const handleMessage = (event: MessageEvent) => {
       const origin = event.origin;
       const isAllowed =
@@ -86,18 +99,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!isAllowed) {
         return;
       }
-      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
-        if (typeof event.data.token === 'string' && event.data.token) {
-          setApiToken(event.data.token);
-        }
-        setAuthError(null);
-        refreshSession();
-      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
-        setAuthError(event.data.error || "We couldn't connect your GitHub account. Please try again.");
-      }
+      applyOAuthMessage(event.data);
     };
+
     window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('apkhub_oauth');
+      channel.onmessage = (event) => applyOAuthMessage(event.data);
+    }
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      if (channel) channel.close();
+    };
   }, [refreshSession]);
 
   const loginWithGoogle = useCallback(async (): Promise<AuthUser | null> => {
@@ -141,6 +156,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           res.message ||
             'GitHub OAuth Client ID and Secret are not configured yet. Connect with a GitHub Personal Access Token or Google Sign-In below.'
         );
+        return;
+      }
+
+      const isEmbeddedIframe = window.self !== window.top;
+      if (!isEmbeddedIframe) {
+        // Full-tab OAuth redirect avoids cross-origin popup COOP issues and extra browser windows
+        window.location.assign(res.url);
         return;
       }
 

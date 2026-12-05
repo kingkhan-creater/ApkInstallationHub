@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Github, KeyRound } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
 
 export function ContinueWithGitHubScreen() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     user,
     loading,
@@ -22,6 +23,16 @@ export function ContinueWithGitHubScreen() {
   const [patOpen, setPatOpen] = useState(false);
   const [submittingPat, setSubmittingPat] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const queryErr = searchParams.get('authError');
+    if (queryErr) {
+      setLocalError(queryErr);
+      const next = new URLSearchParams(searchParams);
+      next.delete('authError');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const handleGoogleLogin = async () => {
     clearAuthError();

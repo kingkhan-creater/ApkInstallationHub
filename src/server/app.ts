@@ -58,11 +58,11 @@ export function createApp() {
   // GitHub OAuth Popup Callbacks (both with and without trailing slash)
   app.get(['/auth/github/callback', '/auth/github/callback/'], handleGitHubOAuthCallback);
 
-  // Core API Routes
-  app.use('/api', publicRoutes);
+  // Core API Routes (mount specific prefixes before general /api public router)
   app.use('/api/auth', authRoutes);
   app.use('/api/developer', developerRoutes);
   app.use('/api/admin', adminRoutes);
+  app.use('/api', publicRoutes);
 
   // SEO: robots.txt and dynamic sitemap.xml
   app.get('/robots.txt', (_req, res) => {
