@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, Search, ShieldCheck, Terminal } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import { fetchHomeCatalog } from '../../lib/firestoreStore.ts';
 import type { AppCardItem, Category } from '../../types/apkhub.ts';
 import { AppCard } from '../../components/AppCard.tsx';
 import { DeveloperAvatar } from '../../components/AppVisuals.tsx';
@@ -16,7 +16,7 @@ interface HomeResponse {
   recentlyUpdated: AppCardItem[];
   popularApps: AppCardItem[];
   featuredDevelopers: Array<{
-    id: number;
+    id: string;
     username: string;
     displayName: string;
     bio: string;
@@ -36,7 +36,7 @@ export function HomeScreen() {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<HomeResponse>('/api/home');
+      const res = await fetchHomeCatalog();
       setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load APKHub catalog.');
@@ -46,7 +46,7 @@ export function HomeScreen() {
   };
 
   useEffect(() => {
-    loadHome();
+    void loadHome();
   }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -81,7 +81,6 @@ export function HomeScreen() {
                 Install original APK builds hosted directly on developers&apos; GitHub Releases—with transparent release history, architecture variants, and file SHA-256 checksums.
               </p>
 
-              {/* Search Bar */}
               <form onSubmit={handleSearchSubmit} className="mt-7 flex flex-col sm:flex-row gap-3 max-w-xl">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -141,7 +140,7 @@ export function HomeScreen() {
                     <div>
                       <div className="font-semibold text-white">Per-Release SHA-256 Fingerprints</div>
                       <p className="text-slate-300 text-xs mt-0.5 leading-relaxed">
-                        Every indexed APK stores its own historical <code className="text-emerald-300">apk_file_sha256</code> checksum.
+                        Every indexed APK stores its own historical <code className="text-emerald-300">apkFileSha256</code> checksum.
                       </p>
                     </div>
                   </li>
@@ -172,7 +171,6 @@ export function HomeScreen() {
 
       {!loading && !error && data && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-12">
-          {/* Categories */}
           <section aria-labelledby="categories-heading">
             <div className="flex items-center justify-between mb-4">
               <h2 id="categories-heading" className="font-display text-xl font-bold text-slate-900">
@@ -198,7 +196,6 @@ export function HomeScreen() {
             </div>
           </section>
 
-          {/* Featured / New Releases */}
           <section aria-labelledby="new-releases-heading">
             <div className="flex items-center justify-between mb-4">
               <div>
@@ -230,7 +227,6 @@ export function HomeScreen() {
 
           <Ads slotId="home-banner" />
 
-          {/* Recently Updated */}
           {data.recentlyUpdated.length > 0 && (
             <section aria-labelledby="recently-updated-heading">
               <div className="flex items-center justify-between mb-4">
@@ -238,7 +234,7 @@ export function HomeScreen() {
                   <h2 id="recently-updated-heading" className="font-display text-xl font-bold text-slate-900">
                     Recently Updated
                   </h2>
-                  <p className="text-sm text-slate-500">Synchronized via GitHub Releases and webhooks</p>
+                  <p className="text-sm text-slate-500">Synchronized directly from GitHub Releases</p>
                 </div>
                 <Link to="/explore?sort=updated" className="text-sm font-medium text-emerald-700 hover:text-emerald-800">
                   All updates
@@ -252,7 +248,6 @@ export function HomeScreen() {
             </section>
           )}
 
-          {/* Popular Apps */}
           {data.popularApps.length > 0 && (
             <section aria-labelledby="popular-apps-heading">
               <div className="flex items-center justify-between mb-4">
@@ -274,7 +269,6 @@ export function HomeScreen() {
             </section>
           )}
 
-          {/* Featured Developers */}
           {data.featuredDevelopers.length > 0 && (
             <section aria-labelledby="featured-devs-heading">
               <h2 id="featured-devs-heading" className="font-display text-xl font-bold text-slate-900 mb-4">
@@ -304,7 +298,6 @@ export function HomeScreen() {
             </section>
           )}
 
-          {/* Developer CTA */}
           <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="max-w-xl">
               <div className="inline-flex items-center gap-2 text-xs font-medium text-emerald-700 mb-2">
@@ -315,7 +308,7 @@ export function HomeScreen() {
                 Publish straight from your GitHub Releases
               </h2>
               <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-                Keep full ownership of your signing keys and APK binaries. Connect your repository, verify your releases automatically via webhooks, and share a fast install page with users.
+                Keep full ownership of your signing keys and APK binaries. Connect your repository, verify your releases, and share a fast install page with users.
               </p>
             </div>
             <div className="flex flex-wrap gap-3 shrink-0">

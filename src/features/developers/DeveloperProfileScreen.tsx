@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { CheckCircle2, ExternalLink, Github } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import { fetchDeveloperProfileByUsername } from '../../lib/firestoreStore.ts';
 import { formatDate, type DeveloperProfileData } from '../../types/apkhub.ts';
 import { AppCard } from '../../components/AppCard.tsx';
 import { DeveloperAvatar } from '../../components/AppVisuals.tsx';
@@ -18,14 +18,13 @@ export function DeveloperProfileScreen() {
   useEffect(() => {
     if (!username) return;
     setLoading(true);
-    apiRequest<DeveloperProfileData>(`/api/developers/${encodeURIComponent(username)}`)
-      .then((res) => setData(res))
+    fetchDeveloperProfileByUsername(username)
+      .then((res) => {
+        if (!res) setNotFound(true);
+        else setData(res);
+      })
       .catch((err) => {
-        if (err instanceof Error && 'status' in err && (err as { status: number }).status === 404) {
-          setNotFound(true);
-        } else {
-          setError(err instanceof Error ? err.message : 'Unable to load developer profile.');
-        }
+        setError(err instanceof Error ? err.message : 'Unable to load developer profile.');
       })
       .finally(() => setLoading(false));
   }, [username]);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, Copy, Download, ExternalLink, ShieldCheck } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import { fetchPublicAppBySlug, recordDownloadAndResolveAsset } from '../../lib/firestoreStore.ts';
 import { formatBytes, formatDate, type AppDetailData } from '../../types/apkhub.ts';
 import { AppIcon } from '../../components/AppVisuals.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
@@ -20,20 +20,19 @@ export function DownloadScreen() {
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const releaseIdParam = Number(searchParams.get('release') || 0);
-  const assetIdParam = Number(searchParams.get('asset') || 0);
+  const releaseIdParam = searchParams.get('release') || '';
+  const assetIdParam = searchParams.get('asset') || '';
 
   useEffect(() => {
     if (!slug) return;
     setLoading(true);
-    apiRequest<{ app: AppDetailData }>(`/api/apps/${encodeURIComponent(slug)}`)
-      .then((res) => setApp(res.app))
+    fetchPublicAppBySlug(slug)
+      .then((res) => {
+        if (!res) setNotFound(true);
+        else setApp(res);
+      })
       .catch((err) => {
-        if (err instanceof Error && 'status' in err && (err as { status: number }).status === 404) {
-          setNotFound(true);
-        } else {
-          setError(err instanceof Error ? err.message : 'Unable to load download information.');
-        }
+        setError(err instanceof Error ? err.message : 'Unable to load download information.');
       })
       .finally(() => setLoading(false));
   }, [slug]);
@@ -57,19 +56,17 @@ export function DownloadScreen() {
   }, [selectedRelease, assetIdParam]);
 
   const handleDownload = async () => {
-    if (!selectedAsset) return;
+    if (!app || !selectedRelease || !selectedAsset) return;
     setDownloading(true);
     setDownloadError(null);
     setDownloadMessage(null);
 
     try {
-      const res = await apiRequest<{
-        downloadUrl: string;
-        fileName: string;
-        isDemo: boolean;
-      }>('/api/downloads/track', {
-        method: 'POST',
-        body: JSON.stringify({ assetId: selectedAsset.id }),
+      const res = await recordDownloadAndResolveAsset({
+        appId: app.id,
+        releaseId: selectedRelease.id,
+        asset: selectedAsset,
+        isDemo: app.isDemo,
       });
 
       if (res.isDemo) {

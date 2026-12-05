@@ -1,19 +1,20 @@
 export interface AuthUser {
-  id: number;
   uid: string;
   email: string;
   name: string;
   avatarUrl: string;
   role: 'visitor' | 'developer' | 'admin' | string;
   isSuspended: boolean;
-  developerId: number | null;
   developerUsername: string | null;
   githubConnected: boolean;
   githubLogin: string | null;
+  githubAvatarUrl?: string | null;
+  githubProfileUrl?: string | null;
+  firebaseSignedIn: boolean;
 }
 
 export interface Category {
-  id: number;
+  id: string;
   slug: string;
   name: string;
   description: string;
@@ -28,7 +29,7 @@ export interface VerificationSummary {
 }
 
 export interface AppCardItem {
-  id: number;
+  id: string;
   slug: string;
   name: string;
   packageName: string;
@@ -40,9 +41,9 @@ export interface AppCardItem {
   isDemo: boolean;
   publishedAt: string | null;
   updatedAt: string;
-  category: { id: number; name: string; slug: string } | null;
+  category: { id: string; name: string; slug: string } | null;
   developer: {
-    id: number;
+    id: string;
     username: string;
     displayName: string;
     avatarUrl: string;
@@ -54,7 +55,7 @@ export interface AppCardItem {
 }
 
 export interface ApkAssetItem {
-  id: number;
+  id: string;
   fileName: string;
   downloadUrl: string;
   sizeBytes: number;
@@ -70,7 +71,7 @@ export interface ApkAssetItem {
 }
 
 export interface ReleaseItem {
-  id: number;
+  id: string;
   tagName: string;
   releaseName: string;
   releaseNotes: string;
@@ -88,7 +89,7 @@ export interface AppDetailData extends AppCardItem {
   privacyPolicyUrl: string;
   supportUrl: string;
   developer: {
-    id: number;
+    id: string;
     username: string;
     displayName: string;
     bio: string;
@@ -104,7 +105,7 @@ export interface AppDetailData extends AppCardItem {
     lastSyncedAt: string | null;
   } | null;
   screenshots: Array<{
-    id: number;
+    id: string;
     imageUrl: string;
     caption: string;
     sortOrder: number;
@@ -114,7 +115,7 @@ export interface AppDetailData extends AppCardItem {
 
 export interface DeveloperProfileData {
   developer: {
-    id: number;
+    id: string;
     username: string;
     displayName: string;
     bio: string;

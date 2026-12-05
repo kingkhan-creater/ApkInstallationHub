@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   BarChart3,
-  Bell,
   ExternalLink,
   Github,
   LayoutGrid,
@@ -13,6 +12,14 @@ import {
   User,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api.ts';
+import {
+  fetchDeveloperDashboardData,
+  fetchManagedAppDetail,
+  saveSyncedReleasesForExistingApp,
+  updateDeveloperProfileDoc,
+  type RepoPreviewInput,
+  type SyncedReleaseInput,
+} from '../../lib/firestoreStore.ts';
 import { formatDate } from '../../types/apkhub.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { AppIcon } from '../../components/AppVisuals.tsx';
@@ -21,25 +28,21 @@ import { EmptyState, ErrorState, LoadingState, UnauthorizedState } from '../../c
 
 interface DashboardOverview {
   developer: {
-    id: number;
+    id: string;
     username: string;
     displayName: string;
     bio: string;
     websiteUrl: string;
-    supportEmail: string;
     isVerified: boolean;
-  } | null;
-  githubAccount: {
+    githubConnected: boolean;
     githubLogin: string;
+    githubProfileUrl: string;
     avatarUrl: string;
-    profileUrl: string;
-    scopes: string;
-    connectedAt: string;
   } | null;
   totalDownloads: number;
   totalReleases: number;
   apps: Array<{
-    id: number;
+    id: string;
     slug: string;
     name: string;
     packageName: string;
@@ -57,51 +60,30 @@ interface DashboardOverview {
       syncError: string;
     } | null;
   }>;
-  notifications: Array<{
-    id: number;
-    title: string;
-    message: string;
-    type: string;
-    linkUrl: string;
-    isRead: boolean;
-    createdAt: string;
-  }>;
-}
-
-interface AnalyticsData {
-  byApp: Array<{
-    appId: number;
-    name: string;
-    slug: string;
-    downloadCount: number;
-    latestVersionName: string;
-  }>;
   recentEvents: Array<{
-    id: number;
-    appId: number;
-    releaseId: number;
-    assetId: number;
+    id: string;
+    appId: string;
+    releaseId: string;
+    assetId: string;
     userAgentFamily: string;
     createdAt: string;
   }>;
 }
 
 export function DeveloperDashboardScreen() {
-  const { user, loading: authLoading, logout } = useAuth();
+  const { user, loading: authLoading, loginWithGoogle, logout } = useAuth();
   const location = useLocation();
 
   const [data, setData] = useState<DashboardOverview | null>(null);
-  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
   const [syncBanner, setSyncBanner] = useState<string | null>(null);
 
   // Profile form state
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
   const [websiteUrl, setWebsiteUrl] = useState('');
-  const [supportEmail, setSupportEmail] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMessage, setProfileMessage] = useState<string | null>(null);
 
@@ -116,21 +98,16 @@ export function DeveloperDashboardScreen() {
           : 'overview';
 
   const loadDashboard = useCallback(async () => {
-    if (!user) return;
+    if (!user || !user.firebaseSignedIn) return;
     setLoading(true);
     setError(null);
     try {
-      const [overviewRes, analyticsRes] = await Promise.all([
-        apiRequest<DashboardOverview>('/api/developer/overview'),
-        apiRequest<AnalyticsData>('/api/developer/analytics'),
-      ]);
+      const overviewRes = await fetchDeveloperDashboardData(user.uid);
       setData(overviewRes);
-      setAnalytics(analyticsRes);
       if (overviewRes.developer) {
         setDisplayName(overviewRes.developer.displayName);
         setBio(overviewRes.developer.bio);
         setWebsiteUrl(overviewRes.developer.websiteUrl);
-        setSupportEmail(overviewRes.developer.supportEmail);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load developer dashboard.');
@@ -140,22 +117,45 @@ export function DeveloperDashboardScreen() {
   }, [user]);
 
   useEffect(() => {
-    if (user) {
-      loadDashboard();
+    if (user?.firebaseSignedIn) {
+      void loadDashboard();
     } else if (!authLoading) {
       setLoading(false);
     }
   }, [user, authLoading, loadDashboard]);
 
-  const handleSyncApp = async (appId: number) => {
+  const handleSyncApp = async (appId: string) => {
+    if (!user?.firebaseSignedIn) return;
     setSyncingId(appId);
     setSyncBanner(null);
     try {
-      const res = await apiRequest<{
-        syncResult: { syncedReleases: number; newReleases: number; latestVersionName: string };
-      }>(`/api/developer/apps/${appId}/sync`, { method: 'POST' });
+      const detail = await fetchManagedAppDetail(appId);
+      if (!detail) throw new Error('App listing not found.');
+      if (detail.app.isDemo) {
+        setSyncBanner('Demo showcase apps use sample release data. Connect your own GitHub repo to sync live releases.');
+        return;
+      }
+      if (!detail.repository?.fullName) {
+        throw new Error('No GitHub repository linked to this app.');
+      }
+      const preview = await apiRequest<{
+        repository: RepoPreviewInput;
+        releases: SyncedReleaseInput[];
+      }>('/api/github/sync-preview', {
+        method: 'POST',
+        body: JSON.stringify({ fullName: detail.repository.fullName }),
+      });
+
+      const saved = await saveSyncedReleasesForExistingApp({
+        appId,
+        ownerUid: user.uid,
+        packageName: detail.app.packageName,
+        repository: preview.repository,
+        releases: preview.releases,
+      });
+
       setSyncBanner(
-        `Sync complete: ${res.syncResult.syncedReleases} release(s) checked, ${res.syncResult.newReleases} new release(s). Latest: v${res.syncResult.latestVersionName || '—'}.`
+        `Sync complete: ${saved.syncedReleases} release(s) checked, ${saved.newReleases} new release(s), ${saved.apkAssetsIndexed} APK asset(s). Latest: v${saved.latestVersionName || '—'}.`
       );
       await loadDashboard();
     } catch (err) {
@@ -167,13 +167,11 @@ export function DeveloperDashboardScreen() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user?.firebaseSignedIn) return;
     setSavingProfile(true);
     setProfileMessage(null);
     try {
-      await apiRequest('/api/developer/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({ displayName, bio, websiteUrl, supportEmail }),
-      });
+      await updateDeveloperProfileDoc(user.uid, { displayName, bio, websiteUrl });
       setProfileMessage('Developer profile updated.');
       await loadDashboard();
     } catch (err) {
@@ -183,7 +181,7 @@ export function DeveloperDashboardScreen() {
     }
   };
 
-  if (authLoading || (user && loading)) {
+  if (authLoading || (user?.firebaseSignedIn && loading)) {
     return <LoadingState message="Loading developer console..." />;
   }
 
@@ -191,8 +189,33 @@ export function DeveloperDashboardScreen() {
     return (
       <UnauthorizedState
         title="Developer Sign In Required"
-        description="Sign in with GitHub or Google to publish apps, connect repositories, and synchronize APK releases."
+        description="Sign in with Google and connect GitHub to publish apps, manage repositories, and synchronize APK releases."
       />
+    );
+  }
+
+  if (!user.firebaseSignedIn) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-12">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
+            <Github className="w-6 h-6" />
+          </div>
+          <h1 className="font-display text-xl font-bold text-slate-900">
+            GitHub Connected (@{user.githubLogin})
+          </h1>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Finish signing in with your Google account to unlock your Firestore Developer Console, save app listings, and sync APK releases.
+          </p>
+          <button
+            type="button"
+            onClick={() => void loginWithGoogle()}
+            className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors"
+          >
+            Complete Sign-In with Google
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -218,7 +241,6 @@ export function DeveloperDashboardScreen() {
       />
 
       <div className="flex flex-col lg:flex-row gap-8">
-        {/* Sidebar */}
         <aside className="lg:w-64 shrink-0 space-y-2">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 mb-4">
             <div className="font-display font-bold text-sm text-slate-900 truncate">
@@ -254,9 +276,7 @@ export function DeveloperDashboardScreen() {
           </nav>
         </aside>
 
-        {/* Main Content */}
         <div className="flex-1 min-w-0 space-y-6">
-          {/* Header Action Row */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h1 className="font-display text-2xl font-bold text-slate-900">
@@ -289,7 +309,6 @@ export function DeveloperDashboardScreen() {
             </div>
           )}
 
-          {/* KPI Strip */}
           {section === 'overview' && data && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
@@ -313,7 +332,6 @@ export function DeveloperDashboardScreen() {
             </div>
           )}
 
-          {/* Apps List (Overview or My Apps) */}
           {(section === 'overview' || section === 'apps') && data && (
             <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
               <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -362,9 +380,6 @@ export function DeveloperDashboardScreen() {
                             <span aria-hidden="true">·</span>
                             <span className="tabular-nums">{app.downloadCount.toLocaleString()} downloads</span>
                           </div>
-                          {app.repository?.syncError && (
-                            <p className="text-xs text-red-700 mt-1">{app.repository.syncError}</p>
-                          )}
                         </div>
                       </div>
 
@@ -401,38 +416,14 @@ export function DeveloperDashboardScreen() {
             </section>
           )}
 
-          {/* Notifications on Overview */}
-          {section === 'overview' && data && data.notifications.length > 0 && (
-            <section className="rounded-2xl border border-slate-200 bg-white p-6">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="font-display font-bold text-base text-slate-900 flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-slate-600" />
-                  Recent Activity
-                </h2>
-              </div>
-              <div className="divide-y divide-slate-100 text-sm">
-                {data.notifications.slice(0, 5).map((n) => (
-                  <div key={n.id} className="py-3 flex items-start justify-between gap-4">
-                    <div>
-                      <div className="font-medium text-slate-900">{n.title}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">{n.message}</div>
-                    </div>
-                    <span className="text-xs text-slate-400 shrink-0">{formatDate(n.createdAt)}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Analytics Section */}
-          {section === 'analytics' && analytics && (
+          {section === 'analytics' && data && (
             <div className="space-y-6">
               <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
                 <div className="px-6 py-4 border-b border-slate-100">
                   <h2 className="font-display font-bold text-base text-slate-900">Downloads by Application</h2>
                 </div>
-                {analytics.byApp.length === 0 ? (
-                  <div className="p-6 text-sm text-slate-500">No download telemetry recorded yet.</div>
+                {data.apps.length === 0 ? (
+                  <div className="p-6 text-sm text-slate-500">No applications created yet.</div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
@@ -444,8 +435,8 @@ export function DeveloperDashboardScreen() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {analytics.byApp.map((row) => (
-                          <tr key={row.appId}>
+                        {data.apps.map((row) => (
+                          <tr key={row.id}>
                             <td className="px-6 py-3 font-medium text-slate-900">{row.name}</td>
                             <td className="px-6 py-3 font-mono text-xs text-slate-600">
                               {row.latestVersionName ? `v${row.latestVersionName}` : '—'}
@@ -463,17 +454,16 @@ export function DeveloperDashboardScreen() {
 
               <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
                 <div className="px-6 py-4 border-b border-slate-100">
-                  <h2 className="font-display font-bold text-base text-slate-900">Recent Download Click Events</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">Privacy-preserving device family telemetry (no raw IP storage)</p>
+                  <h2 className="font-display font-bold text-base text-slate-900">Recent Download Activity</h2>
                 </div>
-                {analytics.recentEvents.length === 0 ? (
+                {data.recentEvents.length === 0 ? (
                   <div className="p-6 text-sm text-slate-500">No download click events recorded yet.</div>
                 ) : (
                   <div className="divide-y divide-slate-100 text-xs">
-                    {analytics.recentEvents.slice(0, 20).map((ev) => (
+                    {data.recentEvents.slice(0, 20).map((ev) => (
                       <div key={ev.id} className="px-6 py-3 flex items-center justify-between">
                         <span className="font-mono text-slate-700">
-                          Asset #{ev.assetId} · {ev.userAgentFamily}
+                          {ev.assetId} · {ev.userAgentFamily}
                         </span>
                         <span className="text-slate-500">{formatDate(ev.createdAt)}</span>
                       </div>
@@ -484,7 +474,6 @@ export function DeveloperDashboardScreen() {
             </div>
           )}
 
-          {/* Profile Section */}
           {section === 'profile' && (
             <section className="rounded-2xl border border-slate-200 bg-white p-6">
               <h2 className="font-display font-bold text-lg text-slate-900 mb-4">Public Developer Profile</h2>
@@ -527,18 +516,6 @@ export function DeveloperDashboardScreen() {
                     className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
-                <div>
-                  <label htmlFor="dev-support-email" className="block text-xs font-medium text-slate-700 mb-1">
-                    Public Support Email (optional)
-                  </label>
-                  <input
-                    id="dev-support-email"
-                    type="email"
-                    value={supportEmail}
-                    onChange={(e) => setSupportEmail(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
                 {profileMessage && (
                   <p className="text-xs font-medium text-emerald-700">{profileMessage}</p>
                 )}
@@ -553,7 +530,6 @@ export function DeveloperDashboardScreen() {
             </section>
           )}
 
-          {/* Settings Section */}
           {section === 'settings' && (
             <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
               <div>

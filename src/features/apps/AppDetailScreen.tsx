@@ -11,7 +11,8 @@ import {
   Github,
   ShieldCheck,
 } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import { fetchPublicAppBySlug, submitAppReport } from '../../lib/firestoreStore.ts';
+import { useAuth } from '../auth/AuthContext.tsx';
 import {
   formatBytes,
   formatDate,
@@ -45,15 +46,15 @@ const REPORT_REASONS = [
 export function AppDetailScreen() {
   const { slug, version } = useParams<{ slug: string; version?: string }>();
   const navigate = useNavigate();
+  const { user, loginWithGoogle } = useAuth();
 
   const [app, setApp] = useState<AppDetailData | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedAssetId, setSelectedAssetId] = useState<number | null>(null);
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
 
-  // Report modal state
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState('broken_apk');
   const [reportDetails, setReportDetails] = useState('');
@@ -67,21 +68,21 @@ export function AppDetailScreen() {
     setNotFound(false);
     setError(null);
     try {
-      const res = await apiRequest<{ app: AppDetailData }>(`/api/apps/${encodeURIComponent(slug)}`);
-      setApp(res.app);
-    } catch (err) {
-      if (err instanceof Error && 'status' in err && (err as { status: number }).status === 404) {
+      const res = await fetchPublicAppBySlug(slug);
+      if (!res) {
         setNotFound(true);
       } else {
-        setError(err instanceof Error ? err.message : 'Unable to load application.');
+        setApp(res);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load application.');
     } finally {
       setLoading(false);
     }
   }, [slug]);
 
   useEffect(() => {
-    loadApp();
+    void loadApp();
   }, [loadApp]);
 
   const activeRelease: ReleaseItem | null = useMemo(() => {
@@ -131,15 +132,14 @@ export function AppDetailScreen() {
     setReportSubmitting(true);
     setReportError(null);
     try {
-      const res = await apiRequest<{ message: string }>('/api/reports', {
-        method: 'POST',
-        body: JSON.stringify({
-          appId: app.id,
-          reason: reportReason,
-          details: reportDetails,
-        }),
+      const msg = await submitAppReport({
+        appId: app.id,
+        appName: app.name,
+        appSlug: app.slug,
+        reason: reportReason,
+        details: reportDetails,
       });
-      setReportSuccess(res.message || 'Thanks. Your report has been received.');
+      setReportSuccess(msg);
       setReportDetails('');
     } catch (err) {
       setReportError(err instanceof Error ? err.message : 'Unable to submit report.');
@@ -179,7 +179,6 @@ export function AppDetailScreen() {
         }}
       />
 
-      {/* Breadcrumbs */}
       <nav aria-label="Breadcrumb" className="text-xs text-slate-500 flex items-center gap-2 mb-6">
         <Link to="/" className="hover:text-slate-900">Home</Link>
         <span aria-hidden="true">/</span>
@@ -196,7 +195,6 @@ export function AppDetailScreen() {
         <span className="text-slate-900 font-medium truncate">{app.name}</span>
       </nav>
 
-      {/* Main Header Block */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="flex items-start gap-5">
@@ -243,7 +241,7 @@ export function AppDetailScreen() {
                 type="button"
                 onClick={() =>
                   navigate(
-                    `/apps/${app.slug}/download?release=${activeRelease.id}&asset=${activeAsset.id}`
+                    `/apps/${app.slug}/download?release=${encodeURIComponent(activeRelease.id)}&asset=${encodeURIComponent(activeAsset.id)}`
                   )
                 }
                 className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
@@ -264,7 +262,6 @@ export function AppDetailScreen() {
           </div>
         </div>
 
-        {/* Quick Metadata Strip */}
         <div className="mt-6 pt-6 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
           <div>
             <div className="text-xs text-slate-500">Selected Version</div>
@@ -302,9 +299,7 @@ export function AppDetailScreen() {
       </section>
 
       <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Left Content Column */}
         <div className="lg:col-span-8 space-y-8">
-          {/* Architecture Variants Selector */}
           {activeRelease && activeRelease.assets.length > 0 && (
             <section className="rounded-2xl border border-slate-200 bg-white p-6">
               <h2 className="font-display text-lg font-bold text-slate-900">
@@ -345,7 +340,6 @@ export function AppDetailScreen() {
             </section>
           )}
 
-          {/* Screenshots */}
           {app.screenshots.length > 0 && (
             <section>
               <h2 className="font-display text-lg font-bold text-slate-900 mb-3">Screenshots</h2>
@@ -363,7 +357,6 @@ export function AppDetailScreen() {
             </section>
           )}
 
-          {/* About This App */}
           <section className="rounded-2xl border border-slate-200 bg-white p-6">
             <h2 className="font-display text-lg font-bold text-slate-900">About this app</h2>
             <div className="mt-3 text-sm text-slate-700 leading-relaxed whitespace-pre-line max-w-[70ch]">
@@ -387,7 +380,6 @@ export function AppDetailScreen() {
             )}
           </section>
 
-          {/* What's New */}
           {activeRelease && (
             <section className="rounded-2xl border border-slate-200 bg-white p-6">
               <div className="flex items-center justify-between gap-4">
@@ -402,7 +394,6 @@ export function AppDetailScreen() {
             </section>
           )}
 
-          {/* APK Information & SHA-256 Checksum */}
           <section className="rounded-2xl border border-slate-200 bg-white p-6">
             <h2 className="font-display text-lg font-bold text-slate-900">APK Information</h2>
             {activeAsset?.signingIdentityChanged && (
@@ -445,7 +436,7 @@ export function AppDetailScreen() {
                     <button
                       type="button"
                       onClick={() => handleCopySha(activeAsset.apkFileSha256)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700"
                     >
                       {copiedHash ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       {copiedHash ? 'Copied' : 'Copy'}
@@ -467,7 +458,6 @@ export function AppDetailScreen() {
             </dl>
           </section>
 
-          {/* Historical Release History */}
           <section className="rounded-2xl border border-slate-200 bg-white p-6">
             <h2 className="font-display text-lg font-bold text-slate-900">Release History</h2>
             <p className="text-xs text-slate-500 mt-1">
@@ -518,7 +508,7 @@ export function AppDetailScreen() {
                     </div>
                     {!rel.isDeletedUpstream && primaryAsset && (
                       <Link
-                        to={`/apps/${app.slug}/download?release=${rel.id}&asset=${primaryAsset.id}`}
+                        to={`/apps/${app.slug}/download?release=${encodeURIComponent(rel.id)}&asset=${encodeURIComponent(primaryAsset.id)}`}
                         className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 hover:bg-slate-50 whitespace-nowrap self-start sm:self-auto"
                       >
                         Download {rel.tagName}
@@ -531,9 +521,7 @@ export function AppDetailScreen() {
           </section>
         </div>
 
-        {/* Right Sidebar */}
         <aside className="lg:col-span-4 space-y-6">
-          {/* Verification Status Box */}
           <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
             <h2 className="font-display text-base font-bold text-slate-900">Verification Status</h2>
             <ul className="space-y-2.5 text-xs">
@@ -564,7 +552,6 @@ export function AppDetailScreen() {
             </p>
           </div>
 
-          {/* Developer Info */}
           {app.developer && (
             <div className="rounded-2xl border border-slate-200 bg-white p-6">
               <h2 className="font-display text-base font-bold text-slate-900 mb-3">Developer</h2>
@@ -607,7 +594,6 @@ export function AppDetailScreen() {
             </div>
           )}
 
-          {/* GitHub Repository */}
           {app.repository && (
             <div className="rounded-2xl border border-slate-200 bg-white p-6">
               <h2 className="font-display text-base font-bold text-slate-900 mb-3">GitHub Repository</h2>
@@ -632,7 +618,6 @@ export function AppDetailScreen() {
 
           <Ads slotId="app-detail-sidebar" />
 
-          {/* Report this app */}
           <div className="rounded-2xl border border-slate-200 bg-white p-6">
             <button
               type="button"
@@ -648,7 +633,18 @@ export function AppDetailScreen() {
 
             {reportOpen && (
               <div className="mt-4 pt-4 border-t border-slate-100">
-                {reportSuccess ? (
+                {!user?.firebaseSignedIn ? (
+                  <div className="space-y-3 text-xs text-slate-600">
+                    <p>Sign in with a verified Google account to submit a safety report.</p>
+                    <button
+                      type="button"
+                      onClick={() => void loginWithGoogle()}
+                      className="w-full py-2.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800"
+                    >
+                      Sign in with Google
+                    </button>
+                  </div>
+                ) : reportSuccess ? (
                   <p className="text-xs font-medium text-emerald-700">{reportSuccess}</p>
                 ) : (
                   <form onSubmit={handleReportSubmit} className="space-y-3">

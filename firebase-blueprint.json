@@ -1,0 +1,378 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account metadata with PII isolation (owner or admin readable only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "name": { "type": "string", "maxLength": 120 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["developer", "admin"], "maxLength": 20 },
+        "isSuspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "avatarUrl", "role", "isSuspended", "createdAt", "updatedAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Explicit RBAC admin membership document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "DeveloperProfile": {
+      "title": "DeveloperProfile",
+      "description": "Public developer profile without private email PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "bio": { "type": "string", "maxLength": 600 },
+        "websiteUrl": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "githubConnected": { "type": "boolean" },
+        "githubLogin": { "type": "string", "maxLength": 100 },
+        "githubProfileUrl": { "type": "string", "maxLength": 300 },
+        "isVerified": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "isSuspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "displayName",
+        "bio",
+        "websiteUrl",
+        "avatarUrl",
+        "githubConnected",
+        "githubLogin",
+        "githubProfileUrl",
+        "isVerified",
+        "isFeatured",
+        "isSuspended",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Application directory category metadata.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 300 },
+        "iconName": { "type": "string", "maxLength": 32 },
+        "sortOrder": { "type": "number" }
+      },
+      "required": ["slug", "name", "description", "iconName", "sortOrder"]
+    },
+    "AppListing": {
+      "title": "AppListing",
+      "description": "Published or draft Android application backed by a GitHub repository.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "developerUsername": { "type": "string", "maxLength": 64 },
+        "developerDisplayName": { "type": "string", "maxLength": 100 },
+        "developerAvatarUrl": { "type": "string", "maxLength": 500 },
+        "developerIsVerified": { "type": "boolean" },
+        "categorySlug": { "type": "string", "maxLength": 64 },
+        "categoryName": { "type": "string", "maxLength": 64 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "packageName": { "type": "string", "maxLength": 150 },
+        "shortDescription": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "fullDescription": { "type": "string", "maxLength": 8000 },
+        "iconUrl": { "type": "string", "maxLength": 500 },
+        "websiteUrl": { "type": "string", "maxLength": 300 },
+        "privacyPolicyUrl": { "type": "string", "maxLength": 300 },
+        "supportUrl": { "type": "string", "maxLength": 300 },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "pending_review", "published", "suspended", "rejected"],
+          "maxLength": 24
+        },
+        "isDemo": { "type": "boolean" },
+        "featuredLabel": { "type": "string", "maxLength": 40 },
+        "featuredPosition": { "type": "number" },
+        "githubConnected": { "type": "boolean" },
+        "repositoryVerified": { "type": "boolean" },
+        "platformReviewed": { "type": "boolean" },
+        "repoId": { "type": "number" },
+        "repoFullName": { "type": "string", "maxLength": 200 },
+        "repoHtmlUrl": { "type": "string", "maxLength": 300 },
+        "repoOwner": { "type": "string", "maxLength": 100 },
+        "repoName": { "type": "string", "maxLength": 100 },
+        "repoDefaultBranch": { "type": "string", "maxLength": 100 },
+        "repoStargazersCount": { "type": "number" },
+        "latestVersionName": { "type": "string", "maxLength": 64 },
+        "latestVersionCode": { "type": "number" },
+        "downloadCount": { "type": "number" },
+        "tags": { "type": "array" },
+        "screenshots": { "type": "array" },
+        "lastSyncedAt": { "type": "string", "format": "date-time" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "developerUsername",
+        "developerDisplayName",
+        "developerAvatarUrl",
+        "developerIsVerified",
+        "categorySlug",
+        "categoryName",
+        "slug",
+        "name",
+        "packageName",
+        "shortDescription",
+        "fullDescription",
+        "iconUrl",
+        "websiteUrl",
+        "privacyPolicyUrl",
+        "supportUrl",
+        "status",
+        "isDemo",
+        "featuredLabel",
+        "featuredPosition",
+        "githubConnected",
+        "repositoryVerified",
+        "platformReviewed",
+        "repoId",
+        "repoFullName",
+        "repoHtmlUrl",
+        "repoOwner",
+        "repoName",
+        "repoDefaultBranch",
+        "repoStargazersCount",
+        "latestVersionName",
+        "latestVersionCode",
+        "downloadCount",
+        "tags",
+        "screenshots",
+        "lastSyncedAt",
+        "publishedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReleaseRecord": {
+      "title": "ReleaseRecord",
+      "description": "Synced GitHub Release metadata belonging to an AppListing.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "githubReleaseId": { "type": "number" },
+        "tagName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "releaseName": { "type": "string", "maxLength": 150 },
+        "releaseNotes": { "type": "string", "maxLength": 15000 },
+        "githubReleaseUrl": { "type": "string", "maxLength": 400 },
+        "isPrerelease": { "type": "boolean" },
+        "isDraft": { "type": "boolean" },
+        "isDeletedUpstream": { "type": "boolean" },
+        "isLatest": { "type": "boolean" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appId",
+        "ownerUid",
+        "githubReleaseId",
+        "tagName",
+        "releaseName",
+        "releaseNotes",
+        "githubReleaseUrl",
+        "isPrerelease",
+        "isDraft",
+        "isDeletedUpstream",
+        "isLatest",
+        "publishedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ApkAssetRecord": {
+      "title": "ApkAssetRecord",
+      "description": "APK release asset pointing directly to GitHub Releases with immutable historical SHA-256.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "releaseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "githubAssetId": { "type": "number" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "downloadUrl": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "sizeBytes": { "type": "number" },
+        "apkFileSha256": { "type": "string", "maxLength": 64 },
+        "signingCertificateSha256": { "type": "string", "maxLength": 64 },
+        "signingIdentityChanged": { "type": "boolean" },
+        "packageName": { "type": "string", "maxLength": 150 },
+        "versionName": { "type": "string", "maxLength": 64 },
+        "versionCode": { "type": "number" },
+        "minSdk": { "type": "number" },
+        "targetSdk": { "type": "number" },
+        "architecture": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appId",
+        "releaseId",
+        "ownerUid",
+        "githubAssetId",
+        "fileName",
+        "downloadUrl",
+        "sizeBytes",
+        "apkFileSha256",
+        "signingCertificateSha256",
+        "signingIdentityChanged",
+        "packageName",
+        "versionName",
+        "versionCode",
+        "minSdk",
+        "targetSdk",
+        "architecture",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReportRecord": {
+      "title": "ReportRecord",
+      "description": "User safety or policy abuse report for an application.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "maxLength": 100 },
+        "appSlug": { "type": "string", "maxLength": 100 },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": {
+          "type": "string",
+          "enum": ["malware", "fake_app", "copyright", "scam", "broken_apk", "misleading", "other"],
+          "maxLength": 32
+        },
+        "details": { "type": "string", "maxLength": 2000 },
+        "status": {
+          "type": "string",
+          "enum": ["open", "reviewing", "resolved", "dismissed"],
+          "maxLength": 24
+        },
+        "resolutionNotes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appId",
+        "appName",
+        "appSlug",
+        "reporterUid",
+        "reason",
+        "details",
+        "status",
+        "resolutionNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DownloadEvent": {
+      "title": "DownloadEvent",
+      "description": "Download tracking audit event linked to an APK asset.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "releaseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userAgentFamily": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appId", "releaseId", "assetId", "userId", "userAgentFamily", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Platform configuration toggles managed by administrators.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 64 },
+        "platformName": { "type": "string", "maxLength": 64 },
+        "allowPublicDemoApps": { "type": "boolean" },
+        "requireAdminReviewBeforePublish": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "platformName", "allowPublicDemoApps", "requireAdminReviewBeforePublish", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative moderation audit trail.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "targetType", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account documents containing email PII; accessible only by owner or admin."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Admin role grant documents; readable and writable by admins only."
+    },
+    "/developers/{uid}": {
+      "schema": { "$ref": "#/entities/DeveloperProfile" },
+      "description": "Public developer profile documents keyed by owner UID."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Public app category taxonomy; writable by admins only."
+    },
+    "/apps/{appId}": {
+      "schema": { "$ref": "#/entities/AppListing" },
+      "description": "Android application listings linked to GitHub repositories."
+    },
+    "/apps/{appId}/releases/{releaseId}": {
+      "schema": { "$ref": "#/entities/ReleaseRecord" },
+      "description": "GitHub Release records scoped under parent application."
+    },
+    "/apps/{appId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/ApkAssetRecord" },
+      "description": "APK release asset metadata and historical SHA-256 checksums scoped under parent application."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportRecord" },
+      "description": "User-submitted safety and policy abuse reports."
+    },
+    "/downloadEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/DownloadEvent" },
+      "description": "Signed-in download click audit events linked to APK assets."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global platform configuration documents."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin action audit trail."
+    }
+  }
+}

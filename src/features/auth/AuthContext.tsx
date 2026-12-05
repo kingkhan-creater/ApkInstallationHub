@@ -1,12 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../../lib/firebase.ts';
-import { apiRequest, setApiToken } from '../../lib/api.ts';
+import { apiRequest, setGitHubSealedToken } from '../../lib/api.ts';
+import {
+  linkGitHubToDeveloperProfile,
+  syncFirebaseUserToFirestore,
+  unlinkGitHubFromDeveloperProfile,
+  type GitHubSessionSummary,
+} from '../../lib/firestoreStore.ts';
 import type { AuthUser } from '../../types/apkhub.ts';
 
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
+  authReady: boolean;
   githubOAuthConfigured: boolean;
   githubCallbackUrl: string;
   authError: string | null;
@@ -14,76 +21,117 @@ interface AuthContextValue {
   loginWithGoogle: () => Promise<AuthUser | null>;
   loginWithGitHubPopup: () => Promise<void>;
   connectGitHubPat: (token: string) => Promise<AuthUser>;
+  disconnectGitHub: () => Promise<void>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const EMPTY_GITHUB: GitHubSessionSummary = {
+  connected: false,
+  login: null,
+  avatarUrl: null,
+  profileUrl: null,
+  name: null,
+  bio: null,
+};
+
+function buildGitHubOnlyUser(gh: GitHubSessionSummary): AuthUser {
+  return {
+    uid: `github:${gh.login || 'pending'}`,
+    email: '',
+    name: gh.name || gh.login || 'GitHub Developer',
+    avatarUrl: gh.avatarUrl || '',
+    role: 'developer',
+    isSuspended: false,
+    developerUsername: gh.login,
+    githubConnected: true,
+    githubLogin: gh.login,
+    githubAvatarUrl: gh.avatarUrl,
+    githubProfileUrl: gh.profileUrl,
+    firebaseSignedIn: false,
+  };
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
   const [githubOAuthConfigured, setGithubOAuthConfigured] = useState(false);
   const [githubCallbackUrl, setGithubCallbackUrl] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const refreshSession = useCallback(async () => {
+  const fetchStatelessGitHubStatus = useCallback(async (): Promise<GitHubSessionSummary> => {
     try {
       const data = await apiRequest<{
-        user: AuthUser | null;
+        github: GitHubSessionSummary;
         githubOAuthConfigured: boolean;
         githubCallbackUrl: string;
       }>('/api/auth/me');
-      setUser(data.user);
-      setGithubOAuthConfigured(data.githubOAuthConfigured);
-      setGithubCallbackUrl(data.githubCallbackUrl);
+      setGithubOAuthConfigured(Boolean(data.githubOAuthConfigured));
+      setGithubCallbackUrl(data.githubCallbackUrl || '');
+      return data.github || EMPTY_GITHUB;
     } catch {
-      setUser(null);
-    } finally {
-      setLoading(false);
+      return EMPTY_GITHUB;
     }
   }, []);
+
+  const hydrateSession = useCallback(
+    async (fbUser: FirebaseUser | null) => {
+      const gh = await fetchStatelessGitHubStatus();
+      if (fbUser) {
+        try {
+          const synced = await syncFirebaseUserToFirestore(fbUser, gh);
+          setUser(synced);
+        } catch (err) {
+          console.error('Firestore profile sync failed:', err);
+          setAuthError(
+            err instanceof Error ? err.message : 'Unable to sync your profile with Firestore.'
+          );
+          setUser(gh.connected ? buildGitHubOnlyUser(gh) : null);
+        }
+      } else if (gh.connected && gh.login) {
+        setUser(buildGitHubOnlyUser(gh));
+      } else {
+        setUser(null);
+      }
+      setLoading(false);
+    },
+    [fetchStatelessGitHubStatus]
+  );
+
+  const refreshSession = useCallback(async () => {
+    await hydrateSession(auth.currentUser ?? firebaseUser);
+  }, [firebaseUser, hydrateSession]);
 
   useEffect(() => {
     let active = true;
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
-      if (fbUser) {
-        try {
-          const idToken = await fbUser.getIdToken();
-          const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/firebase', {
-            method: 'POST',
-            body: JSON.stringify({ idToken }),
-          });
-          setApiToken(res.token);
-          if (active) setUser(res.user);
-        } catch {
-          // Fall back to existing cookie session check
-          await refreshSession();
-        } finally {
-          if (active) setLoading(false);
-        }
-      } else {
-        await refreshSession();
-      }
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
+      await hydrateSession(fbUser);
     });
-
     return () => {
       active = false;
       unsub();
     };
-  }, [refreshSession]);
+  }, [hydrateSession]);
 
   // Listen for OAuth popup completion via postMessage and BroadcastChannel
   useEffect(() => {
-    const applyOAuthMessage = (data: { type?: string; token?: string | null; error?: string | null } | null) => {
+    const applyOAuthMessage = (
+      data: { type?: string; sealedToken?: string | null; error?: string | null } | null
+    ) => {
       if (!data) return;
       if (data.type === 'OAUTH_AUTH_SUCCESS') {
-        if (typeof data.token === 'string' && data.token) {
-          setApiToken(data.token);
+        if (typeof data.sealedToken === 'string' && data.sealedToken) {
+          setGitHubSealedToken(data.sealedToken);
         }
         setAuthError(null);
-        refreshSession();
+        void refreshSession();
       } else if (data.type === 'OAUTH_AUTH_ERROR') {
         setAuthError(data.error || "We couldn't connect your GitHub account. Please try again.");
       }
@@ -96,9 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         origin.endsWith('.run.app') ||
         origin.endsWith('.vercel.app') ||
         origin.includes('localhost');
-      if (!isAllowed) {
-        return;
-      }
+      if (!isAllowed) return;
       applyOAuthMessage(event.data);
     };
 
@@ -119,14 +165,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
-      const idToken = await cred.user.getIdToken();
-      const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/firebase', {
-        method: 'POST',
-        body: JSON.stringify({ idToken }),
-      });
-      setApiToken(res.token);
-      setUser(res.user);
-      return res.user;
+      setFirebaseUser(cred.user);
+      const gh = await fetchStatelessGitHubStatus();
+      const synced = await syncFirebaseUserToFirestore(cred.user, gh);
+      setUser(synced);
+      return synced;
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
       if (code === 'auth/unauthorized-domain') {
@@ -135,11 +178,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
         return null;
       }
+      if (code === 'auth/popup-closed-by-user') {
+        return null;
+      }
       const message = err instanceof Error ? err.message : 'Google Sign-In failed.';
       setAuthError(message);
       return null;
     }
-  }, []);
+  }, [fetchStatelessGitHubStatus]);
 
   const loginWithGitHubPopup = useCallback(async () => {
     setAuthError(null);
@@ -161,7 +207,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const isEmbeddedIframe = window.self !== window.top;
       if (!isEmbeddedIframe) {
-        // Full-tab OAuth redirect avoids cross-origin popup COOP issues and extra browser windows
         window.location.assign(res.url);
         return;
       }
@@ -177,27 +222,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const connectGitHubPat = useCallback(async (token: string): Promise<AuthUser> => {
     setAuthError(null);
-    const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/github/pat', {
+    const res = await apiRequest<{ sealedToken: string; github: GitHubSessionSummary }>('/api/auth/github/pat', {
       method: 'POST',
       body: JSON.stringify({ token }),
     });
-    setApiToken(res.token);
-    setUser(res.user);
-    return res.user;
+    if (res.sealedToken) {
+      setGitHubSealedToken(res.sealedToken);
+    }
+
+    const activeFbUser = auth.currentUser;
+    if (activeFbUser) {
+      await linkGitHubToDeveloperProfile(activeFbUser.uid, res.github);
+      const synced = await syncFirebaseUserToFirestore(activeFbUser, res.github);
+      setUser(synced);
+      return synced;
+    }
+
+    const ghOnly = buildGitHubOnlyUser(res.github);
+    setUser(ghOnly);
+    return ghOnly;
+  }, []);
+
+  const disconnectGitHub = useCallback(async () => {
+    setGitHubSealedToken(null);
+    try {
+      await apiRequest('/api/auth/github/disconnect', { method: 'POST' });
+    } catch {
+      // Ignore network errors
+    }
+    const activeFbUser = auth.currentUser;
+    if (activeFbUser) {
+      await unlinkGitHubFromDeveloperProfile(activeFbUser.uid);
+      const synced = await syncFirebaseUserToFirestore(activeFbUser, EMPTY_GITHUB);
+      setUser(synced);
+    } else {
+      setUser(null);
+    }
   }, []);
 
   const logout = useCallback(async () => {
-    setApiToken(null);
+    setGitHubSealedToken(null);
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
-      // Ignore network logout error
+      // Ignore network errors
     }
     try {
       await signOut(auth);
     } catch {
-      // Ignore firebase signout if not signed into firebase
+      // Ignore Firebase sign-out errors
     }
+    setFirebaseUser(null);
     setUser(null);
   }, []);
 
@@ -206,6 +281,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         loading,
+        authReady,
         githubOAuthConfigured,
         githubCallbackUrl,
         authError,
@@ -213,6 +289,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loginWithGoogle,
         loginWithGitHubPopup,
         connectGitHubPat,
+        disconnectGitHub,
         logout,
         clearAuthError: () => setAuthError(null),
       }}

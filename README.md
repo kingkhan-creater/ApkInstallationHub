@@ -6,25 +6,24 @@ APKHub is a mobile-first web platform where independent Android developers publi
 
 - **Frontend**: React 19, TypeScript, Tailwind CSS v4, React Router (`src/features/*`, `src/components/*`).
 - **Backend**: Express + TypeScript (`src/server/app.ts`) running via `server.ts` on Cloud Run / Node or via `api/index.ts` + `vercel.json` on Vercel Serverless Functions.
-- **Database**: PostgreSQL with Drizzle ORM (`src/db/schema.ts`, `src/db/index.ts`, `src/db/drizzle.config.ts`) supporting both Cloud SQL Auth Proxy Unix sockets and TLS remote PostgreSQL hosts (Neon, Supabase, Cloud SQL Public IP).
-- **Authentication**:
-  - GitHub OAuth popup flow (`/api/auth/github/url`, `/auth/github/callback`) + optional GitHub Personal Access Token verification (`/api/auth/github/pat`).
-  - Firebase Authentication (Google Sign-In) for developer/admin sessions (`src/lib/firebase.ts`, `src/lib/firebase-admin.ts`).
+- **Database & Auth**:
+  - **Firebase Firestore** (`src/lib/firebase.ts`, `src/lib/firestoreStore.ts`, `firestore.rules`, `firebase-blueprint.json`) for real-time persistent catalogs, developer profiles, releases, APK SHA-256 records, and moderation/reports.
+  - **Firebase Authentication (Google Sign-In)** for verified developer/admin accounts (`src/features/auth/AuthContext.tsx`).
+  - **GitHub OAuth & PAT** (`/api/auth/github/url`, `/auth/github/callback`, `/api/auth/github/pat`) using AES-256-GCM sealed sessions (no raw GitHub tokens persisted in Firestore or browser `localStorage`).
 - **Isolated Ads Module**: `src/components/Ads.tsx`.
 
 ## Environment Variables
 
-Configure the placeholders documented in `.env.example` (plus `SQL_*` database credentials):
+Configure the placeholders documented in `.env.example` (no SQL database variables required):
 
 | Variable | Purpose |
 | --- | --- |
 | `APP_URL` | Public origin of the hosted app (used for OAuth callbacks & sitemap). |
-| `SESSION_SECRET` | 32+ char secret for signing session tokens & encrypting GitHub tokens at rest. |
+| `SESSION_SECRET` | 32+ char secret for signing OAuth state & encrypting GitHub tokens in sealed cookies. |
 | `GITHUB_CLIENT_ID` | GitHub OAuth App Client ID. |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth App Client Secret. |
 | `GITHUB_WEBHOOK_SECRET` | Optional platform-wide fallback webhook secret. |
 | `ADMIN_EMAILS` | Comma-separated email addresses granted administrator RBAC role. |
-| `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD` | PostgreSQL connection details (TLS auto-enabled for remote TCP hosts). |
 | `VITE_ADS_ENABLED` | Set to `true` to render labeled `Sponsored` ad slots via `src/components/Ads.tsx`. |
 | `VITE_ADS_CLIENT_ID` | Ad provider client identifier. |
 
@@ -41,14 +40,14 @@ CI and Release workflow templates are stored in `docs/workflows/` (`ci.yml`, `re
    - **Payload URL**: `<APP_URL>/api/webhooks/github`
    - **Content type**: `application/json`
    - **Events**: Select **Releases**
-   - **Secret**: Copy the per-app secret generated in `/dashboard/apps/:id/releases`.
+   - **Secret**: Set a matching secret in `GITHUB_WEBHOOK_SECRET`.
 
 ## Vercel Deployment
 
 1. Push the repository to GitHub.
 2. Import the repository in Vercel (Framework Preset: **Vite**, Build Command: `npm run build`, Output Directory: `dist`, Node.js: `22.x`).
-3. Add a TLS PostgreSQL database (e.g. Neon or Supabase) and set `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`, `SESSION_SECRET`, `APP_URL`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, and `ADMIN_EMAILS`.
-4. Add your Vercel domain to **Firebase Console → Authentication → Settings → Authorized domains** so Google Sign-In works on Vercel.
+3. Set `APP_URL`, `SESSION_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, and `ADMIN_EMAILS` in Vercel Environment Variables (zero database setup needed—Firestore config is already bundled).
+4. Add your Vercel domain (e.g. `apk-installation-hub.vercel.app`) to **Firebase Console → Authentication → Settings → Authorized domains** so Google Sign-In works on Vercel.
 
 ## Verification & Development Commands
 
@@ -56,8 +55,8 @@ CI and Release workflow templates are stored in `docs/workflows/` (`ci.yml`, `re
 npm run dev        # Start Express + Vite dev server on port 3000
 npm run lint       # Run TypeScript type check
 npm run typecheck  # Run TypeScript type check
-npm test           # Run Vitest unit & security test suite
-npm run build      # Build production frontend bundle
+npm test           # Run Vitest unit & Firestore rules test suite
+npm run build      # Build production serverless bundle (api/_app.mjs) + Vite frontend (dist/)
 npm start          # Run production Express server
 ```
 

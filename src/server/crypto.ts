@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 const EPHEMERAL_KEY = crypto.randomBytes(32);
 
 function getSecretKey(): Buffer {
-  const raw = process.env.SESSION_SECRET || process.env.SQL_PASSWORD || '';
+  const raw = process.env.SESSION_SECRET || process.env.GITHUB_CLIENT_SECRET || '';
   if (raw.length >= 16) {
     return crypto.createHash('sha256').update(raw).digest();
   }

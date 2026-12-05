@@ -7,15 +7,13 @@ import { SeoHead } from '../../components/SeoHead.tsx';
 import { UnauthorizedState } from '../../components/StateViews.tsx';
 
 export function GitHubIntegrationScreen() {
-  const { user, loading, githubCallbackUrl, loginWithGitHubPopup, refreshSession } = useAuth();
+  const { user, loading, githubCallbackUrl, loginWithGitHubPopup, disconnectGitHub } = useAuth();
   const [repos, setRepos] = useState<Array<{ id: number; fullName: string; htmlUrl: string }>>([]);
   const [disconnecting, setDisconnecting] = useState(false);
 
   useEffect(() => {
     if (user?.githubConnected) {
-      apiRequest<{ repos: Array<{ id: number; fullName: string; htmlUrl: string }> }>(
-        '/api/developer/github/repos'
-      )
+      apiRequest<{ repos: Array<{ id: number; fullName: string; htmlUrl: string }> }>('/api/github/repos')
         .then((res) => setRepos(res.repos))
         .catch(() => {});
     }
@@ -24,8 +22,7 @@ export function GitHubIntegrationScreen() {
   const handleDisconnect = async () => {
     setDisconnecting(true);
     try {
-      await apiRequest('/api/auth/github/disconnect', { method: 'POST' });
-      await refreshSession();
+      await disconnectGitHub();
       setRepos([]);
     } finally {
       setDisconnecting(false);
@@ -63,7 +60,7 @@ export function GitHubIntegrationScreen() {
                 {user.githubConnected ? `Connected as @${user.githubLogin}` : 'GitHub Not Connected'}
               </div>
               <div className="text-xs text-slate-500">
-                OAuth tokens are encrypted at rest and never exposed to browsers.
+                OAuth tokens are encrypted with AES-256-GCM in HttpOnly cookies and never stored in Firestore.
               </div>
             </div>
           </div>

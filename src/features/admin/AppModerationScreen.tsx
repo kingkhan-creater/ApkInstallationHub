@@ -1,14 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Search, Trash2 } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import {
+  adminDeleteAppDoc,
+  adminModerateAppDoc,
+  fetchAdminDashboardData,
+  fetchManagedAppDetail,
+} from '../../lib/firestoreStore.ts';
 import { formatBytes, formatDate, type ApkAssetItem, type ReleaseItem } from '../../types/apkhub.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
 import { ErrorState, ForbiddenState, LoadingState, UnauthorizedState } from '../../components/StateViews.tsx';
 
 interface AdminAppItem {
-  id: number;
+  id: string;
   slug: string;
   name: string;
   packageName: string;
@@ -30,29 +35,37 @@ export function AppModerationScreen() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedDetail, setSelectedDetail] = useState<{
-    app: AdminAppItem;
+    app: {
+      id: string;
+      name: string;
+      packageName: string;
+      status: string;
+    };
     releases: Array<ReleaseItem & { assets: ApkAssetItem[] }>;
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadApps = useCallback(async () => {
-    if (!user || user.role !== 'admin') return;
+    if (!user || !user.firebaseSignedIn || user.role !== 'admin') return;
     setLoading(true);
     setError(null);
     try {
       if (id) {
-        const res = await apiRequest<{
-          app: AdminAppItem;
-          releases: Array<ReleaseItem & { assets: ApkAssetItem[] }>;
-        }>(`/api/admin/apps/${id}`);
+        const res = await fetchManagedAppDetail(id);
         setSelectedDetail(res);
       } else {
-        const params = new URLSearchParams();
-        if (search.trim()) params.set('q', search.trim());
-        if (statusFilter) params.set('status', statusFilter);
-        const res = await apiRequest<{ apps: AdminAppItem[] }>(`/api/admin/apps?${params.toString()}`);
-        setApps(res.apps);
+        const data = await fetchAdminDashboardData();
+        const qLower = search.trim().toLowerCase();
+        const filtered = data.apps.filter((a) => {
+          if (statusFilter && a.status !== statusFilter) return false;
+          if (qLower) {
+            const hay = `${a.name} ${a.packageName} ${a.slug}`.toLowerCase();
+            if (!hay.includes(qLower)) return false;
+          }
+          return true;
+        });
+        setApps(filtered);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load moderation data.');
@@ -62,28 +75,29 @@ export function AppModerationScreen() {
   }, [id, user, search, statusFilter]);
 
   useEffect(() => {
-    if (user?.role === 'admin') loadApps();
+    if (user?.firebaseSignedIn && user.role === 'admin') void loadApps();
     else if (!authLoading) setLoading(false);
   }, [user, authLoading, loadApps]);
 
   const handleModerate = async (
-    appId: number,
-    payload: { status?: string; platformReviewed?: boolean; featured?: boolean }
+    appId: string,
+    payload: {
+      status?: 'draft' | 'pending_review' | 'published' | 'suspended' | 'rejected';
+      platformReviewed?: boolean;
+      featured?: boolean;
+    }
   ) => {
-    await apiRequest(`/api/admin/apps/${appId}/moderate`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
+    await adminModerateAppDoc(appId, payload);
     await loadApps();
   };
 
-  const handleDelete = async (appId: number) => {
-    await apiRequest(`/api/admin/apps/${appId}`, { method: 'DELETE' });
+  const handleDelete = async (appId: string) => {
+    await adminDeleteAppDoc(appId);
     await loadApps();
   };
 
-  if (authLoading || (user?.role === 'admin' && loading)) return <LoadingState />;
-  if (!user) return <UnauthorizedState />;
+  if (authLoading || (user?.firebaseSignedIn && user.role === 'admin' && loading)) return <LoadingState />;
+  if (!user || !user.firebaseSignedIn) return <UnauthorizedState />;
   if (user.role !== 'admin') return <ForbiddenState />;
   if (error) return <ErrorState message={error} onRetry={loadApps} />;
 
@@ -113,10 +127,10 @@ export function AppModerationScreen() {
             </button>
             <button
               type="button"
-              onClick={() => handleModerate(selectedDetail.app.id, { status: 'hidden' })}
+              onClick={() => handleModerate(selectedDetail.app.id, { status: 'suspended' })}
               className="px-4 py-2 rounded-xl border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-50"
             >
-              Hide Listing
+              Suspend Listing
             </button>
           </div>
         </div>
@@ -139,7 +153,7 @@ export function AppModerationScreen() {
                       <span>{formatBytes(asset.sizeBytes)}</span>
                     </div>
                     <div className="font-mono text-[11px] text-slate-600 break-all">
-                      apk_file_sha256: {asset.apkFileSha256 || 'none'}
+                      apkFileSha256: {asset.apkFileSha256 || 'none'}
                     </div>
                   </div>
                 ))}
@@ -153,7 +167,7 @@ export function AppModerationScreen() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      <SeoHead title="App Moderation — APKHub Admin" description="Review, approve, hide, or remove listed Android applications." />
+      <SeoHead title="App Moderation — APKHub Admin" description="Review, approve, suspend, or remove listed Android applications." />
 
       <div className="flex items-center justify-between">
         <div>
@@ -184,8 +198,8 @@ export function AppModerationScreen() {
           <option value="">All statuses</option>
           <option value="published">Published</option>
           <option value="pending_review">Pending Review</option>
-          <option value="hidden">Hidden</option>
-          <option value="unpublished">Unpublished</option>
+          <option value="suspended">Suspended</option>
+          <option value="draft">Draft</option>
           <option value="rejected">Rejected</option>
         </select>
       </div>
@@ -234,11 +248,11 @@ export function AppModerationScreen() {
               <button
                 type="button"
                 onClick={() =>
-                  handleModerate(app.id, { status: app.status === 'hidden' ? 'published' : 'hidden' })
+                  handleModerate(app.id, { status: app.status === 'suspended' ? 'published' : 'suspended' })
                 }
                 className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                {app.status === 'hidden' ? 'Restore' : 'Hide'}
+                {app.status === 'suspended' ? 'Restore' : 'Suspend'}
               </button>
               <button
                 type="button"

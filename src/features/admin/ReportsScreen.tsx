@@ -1,39 +1,41 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import { adminUpdateReport, fetchAdminDashboardData } from '../../lib/firestoreStore.ts';
 import { formatDate } from '../../types/apkhub.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
 import { EmptyState, ErrorState, ForbiddenState, LoadingState, UnauthorizedState } from '../../components/StateViews.tsx';
 
 interface ReportRow {
-  id: number;
+  id: string;
+  appId: string;
+  appName: string;
+  appSlug: string;
+  reporterUid: string;
   reason: string;
   details: string;
   status: string;
-  adminNotes: string;
+  resolutionNotes: string;
   createdAt: string;
-  app: { id: number; name: string; slug: string; status: string } | null;
-  developer: { id: number; username: string; displayName: string } | null;
 }
 
 export function ReportsScreen() {
   const { user, loading: authLoading } = useAuth();
   const [reports, setReports] = useState<ReportRow[]>([]);
-  const [notesDraft, setNotesDraft] = useState<Record<number, string>>({});
+  const [notesDraft, setNotesDraft] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadReports = useCallback(async () => {
-    if (!user || user.role !== 'admin') return;
+    if (!user || !user.firebaseSignedIn || user.role !== 'admin') return;
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<{ reports: ReportRow[] }>('/api/admin/reports');
+      const res = await fetchAdminDashboardData();
       setReports(res.reports);
-      const map: Record<number, string> = {};
-      for (const r of res.reports) map[r.id] = r.adminNotes || '';
+      const map: Record<string, string> = {};
+      for (const r of res.reports) map[r.id] = r.resolutionNotes || '';
       setNotesDraft(map);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load reports.');
@@ -43,20 +45,20 @@ export function ReportsScreen() {
   }, [user]);
 
   useEffect(() => {
-    if (user?.role === 'admin') loadReports();
+    if (user?.firebaseSignedIn && user.role === 'admin') void loadReports();
     else if (!authLoading) setLoading(false);
   }, [user, authLoading, loadReports]);
 
-  const updateReport = async (reportId: number, status: string) => {
-    await apiRequest(`/api/admin/reports/${reportId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status, adminNotes: notesDraft[reportId] || '' }),
-    });
+  const updateReport = async (
+    reportId: string,
+    status: 'open' | 'reviewing' | 'resolved' | 'dismissed'
+  ) => {
+    await adminUpdateReport(reportId, status, notesDraft[reportId] || '');
     await loadReports();
   };
 
-  if (authLoading || (user?.role === 'admin' && loading)) return <LoadingState />;
-  if (!user) return <UnauthorizedState />;
+  if (authLoading || (user?.firebaseSignedIn && user.role === 'admin' && loading)) return <LoadingState />;
+  if (!user || !user.firebaseSignedIn) return <UnauthorizedState />;
   if (user.role !== 'admin') return <ForbiddenState />;
   if (error) return <ErrorState message={error} onRetry={loadReports} />;
 
@@ -85,8 +87,8 @@ export function ReportsScreen() {
                     <span className="capitalize">{rep.status}</span>
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">
-                    App: {rep.app ? <Link to={`/admin/apps/${rep.app.id}`} className="underline">{rep.app.name}</Link> : 'Deleted'}{' '}
-                    · Developer: {rep.developer?.displayName || 'Unknown'} · Created {formatDate(rep.createdAt)}
+                    App: <Link to={`/admin/apps/${rep.appId}`} className="underline">{rep.appName}</Link>{' '}
+                    · Created {formatDate(rep.createdAt)}
                   </div>
                 </div>
               </div>
@@ -108,10 +110,10 @@ export function ReportsScreen() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => updateReport(rep.id, 'investigating')}
+                    onClick={() => updateReport(rep.id, 'reviewing')}
                     className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                   >
-                    Investigate
+                    Mark Reviewing
                   </button>
                   <button
                     type="button"

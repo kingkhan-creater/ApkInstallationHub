@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, KeyRound, RefreshCw, Webhook } from 'lucide-react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, ExternalLink, RefreshCw, Trash2, Webhook } from 'lucide-react';
 import { apiRequest } from '../../lib/api.ts';
+import {
+  deleteDeveloperAppDoc,
+  fetchManagedAppDetail,
+  saveSyncedReleasesForExistingApp,
+  updateAppListingSettings,
+  type RepoPreviewInput,
+  type SyncedReleaseInput,
+} from '../../lib/firestoreStore.ts';
 import { formatBytes, formatDate, type ApkAssetItem, type ReleaseItem } from '../../types/apkhub.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
@@ -9,7 +17,8 @@ import { ErrorState, LoadingState, UnauthorizedState } from '../../components/St
 
 interface ManagedAppDetail {
   app: {
-    id: number;
+    id: string;
+    ownerUid: string;
     slug: string;
     name: string;
     packageName: string;
@@ -19,15 +28,17 @@ interface ManagedAppDetail {
     privacyPolicyUrl: string;
     supportUrl: string;
     status: string;
+    isDemo: boolean;
     latestVersionName: string;
   };
   repository: {
+    owner: string;
+    name: string;
     fullName: string;
     htmlUrl: string;
     lastSyncedAt: string | null;
     syncStatus: string;
     syncError: string;
-    webhookSecretConfigured: boolean;
   } | null;
   releases: Array<ReleaseItem & { assets: ApkAssetItem[] }>;
 }
@@ -35,6 +46,7 @@ interface ManagedAppDetail {
 export function ReleaseManagementScreen() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
+  const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
 
   const [detail, setDetail] = useState<ManagedAppDetail | null>(null);
@@ -43,29 +55,32 @@ export function ReleaseManagementScreen() {
 
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
-  const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
 
-  // Settings form
   const [name, setName] = useState('');
   const [shortDescription, setShortDescription] = useState('');
   const [fullDescription, setFullDescription] = useState('');
-  const [status, setStatus] = useState('published');
+  const [status, setStatus] = useState<'published' | 'draft'>('published');
   const [savingSettings, setSavingSettings] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const isSettingsTab = location.pathname.endsWith('/settings');
 
   const loadDetail = useCallback(async () => {
-    if (!id || !user) return;
+    if (!id || !user?.firebaseSignedIn) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<ManagedAppDetail>(`/api/developer/apps/${id}`);
+      const res = await fetchManagedAppDetail(id);
+      if (!res) {
+        setError('App listing not found.');
+        return;
+      }
       setDetail(res);
       setName(res.app.name);
       setShortDescription(res.app.shortDescription);
       setFullDescription(res.app.fullDescription);
-      setStatus(res.app.status);
+      setStatus(res.app.status === 'published' ? 'published' : 'draft');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load app management data.');
     } finally {
@@ -74,27 +89,44 @@ export function ReleaseManagementScreen() {
   }, [id, user]);
 
   useEffect(() => {
-    if (user) loadDetail();
+    if (user?.firebaseSignedIn) void loadDetail();
     else if (!authLoading) setLoading(false);
   }, [user, authLoading, loadDetail]);
 
   const handleManualSync = async () => {
-    if (!id) return;
+    if (!id || !detail || !user?.firebaseSignedIn) return;
+    if (detail.app.isDemo) {
+      setSyncNotice('Demo showcase listing uses sample release metadata.');
+      return;
+    }
+    if (!detail.repository?.fullName) {
+      setSyncNotice('No GitHub repository linked to this listing.');
+      return;
+    }
+
     setSyncing(true);
     setSyncNotice(null);
     try {
-      const res = await apiRequest<{
-        syncResult: {
-          syncedReleases: number;
-          newReleases: number;
-          apkAssetsIndexed: number;
-          warnings: string[];
-        };
-      }>(`/api/developer/apps/${id}/sync`, { method: 'POST' });
+      const preview = await apiRequest<{
+        repository: RepoPreviewInput;
+        releases: SyncedReleaseInput[];
+        warnings: string[];
+      }>('/api/github/sync-preview', {
+        method: 'POST',
+        body: JSON.stringify({ fullName: detail.repository.fullName }),
+      });
 
-      const warnText = res.syncResult.warnings.length > 0 ? ` (${res.syncResult.warnings[0]})` : '';
+      const saved = await saveSyncedReleasesForExistingApp({
+        appId: id,
+        ownerUid: user.uid,
+        packageName: detail.app.packageName,
+        repository: preview.repository,
+        releases: preview.releases,
+      });
+
+      const warnText = preview.warnings.length > 0 ? ` (${preview.warnings[0]})` : '';
       setSyncNotice(
-        `Synced ${res.syncResult.syncedReleases} release(s), indexed ${res.syncResult.apkAssetsIndexed} APK asset(s).${warnText}`
+        `Synced ${saved.syncedReleases} release(s), indexed ${saved.apkAssetsIndexed} APK asset(s).${warnText}`
       );
       await loadDetail();
     } catch (err) {
@@ -104,28 +136,17 @@ export function ReleaseManagementScreen() {
     }
   };
 
-  const handleRotateWebhookSecret = async () => {
-    if (!id) return;
-    try {
-      const res = await apiRequest<{ webhookSecret: string }>(
-        `/api/developer/apps/${id}/webhook-secret`,
-        { method: 'POST' }
-      );
-      setRotatedSecret(res.webhookSecret);
-    } catch (err) {
-      setSyncNotice(err instanceof Error ? err.message : 'Failed to generate webhook secret.');
-    }
-  };
-
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!id) return;
     setSavingSettings(true);
     setSaveMessage(null);
     try {
-      await apiRequest(`/api/developer/apps/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ name, shortDescription, fullDescription, status }),
+      await updateAppListingSettings(id, {
+        name,
+        shortDescription,
+        fullDescription,
+        status,
       });
       setSaveMessage('Application settings saved.');
       await loadDetail();
@@ -136,8 +157,18 @@ export function ReleaseManagementScreen() {
     }
   };
 
-  if (authLoading || (user && loading)) return <LoadingState message="Loading releases..." />;
-  if (!user) return <UnauthorizedState />;
+  const handleDeleteApp = async () => {
+    if (!id) return;
+    try {
+      await deleteDeveloperAppDoc(id);
+      navigate('/dashboard');
+    } catch (err) {
+      setSaveMessage(err instanceof Error ? err.message : 'Failed to delete listing.');
+    }
+  };
+
+  if (authLoading || (user?.firebaseSignedIn && loading)) return <LoadingState message="Loading releases..." />;
+  if (!user || !user.firebaseSignedIn) return <UnauthorizedState />;
   if (error) return <ErrorState message={error} onRetry={loadDetail} />;
   if (!detail) return null;
 
@@ -147,7 +178,7 @@ export function ReleaseManagementScreen() {
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       <SeoHead
         title={`Manage ${detail.app.name} — APKHub`}
-        description="Synchronize GitHub Releases, inspect APK SHA-256 checksums, and configure webhooks."
+        description="Synchronize GitHub Releases, inspect APK SHA-256 checksums, and update listing settings."
       />
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -187,7 +218,6 @@ export function ReleaseManagementScreen() {
         </div>
       </div>
 
-      {/* Sub-tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
         <Link
           to={`/dashboard/apps/${detail.app.id}/releases`}
@@ -215,26 +245,15 @@ export function ReleaseManagementScreen() {
 
       {!isSettingsTab ? (
         <div className="space-y-6">
-          {/* Webhook Configuration Box */}
           <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <Webhook className="w-4 h-4 text-slate-700" />
-                <h2 className="font-display font-bold text-base text-slate-900">
-                  Automatic GitHub Release Webhook
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={handleRotateWebhookSecret}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-1.5"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                Generate / Rotate Secret
-              </button>
+            <div className="flex items-center gap-2">
+              <Webhook className="w-4 h-4 text-slate-700" />
+              <h2 className="font-display font-bold text-base text-slate-900">
+                GitHub Release Webhook Endpoint
+              </h2>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Add a webhook in your GitHub repository settings subscribed to <strong>Releases</strong> events (<code className="font-mono">application/json</code>). Payloads are verified via <code className="font-mono">X-Hub-Signature-256</code>.
+              Add a webhook in your GitHub repository settings subscribed to <strong>Releases</strong> events (<code className="font-mono">application/json</code>) signed with your configured <code className="font-mono">GITHUB_WEBHOOK_SECRET</code>. Use &ldquo;Sync GitHub Releases&rdquo; above anytime to refresh Firestore immediately.
             </p>
             <div>
               <div className="text-xs text-slate-500 mb-1">Payload URL</div>
@@ -242,19 +261,8 @@ export function ReleaseManagementScreen() {
                 {webhookUrl}
               </code>
             </div>
-            {rotatedSecret && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-1">
-                <div className="text-xs font-semibold text-emerald-900">
-                  New Webhook Secret (copy now — shown once):
-                </div>
-                <code className="block font-mono text-xs text-emerald-900 break-all select-all">
-                  {rotatedSecret}
-                </code>
-              </div>
-            )}
           </section>
 
-          {/* Release History Table */}
           <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <h2 className="font-display font-bold text-base text-slate-900">
@@ -325,8 +333,8 @@ export function ReleaseManagementScreen() {
           </section>
         </div>
       ) : (
-        <section className="rounded-2xl border border-slate-200 bg-white p-6">
-          <h2 className="font-display font-bold text-lg text-slate-900 mb-4">Listing Settings</h2>
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-6">
+          <h2 className="font-display font-bold text-lg text-slate-900">Listing Settings</h2>
           <form onSubmit={handleSaveSettings} className="space-y-4 max-w-xl">
             <div>
               <label htmlFor="edit-name" className="block text-xs font-medium text-slate-700 mb-1">
@@ -373,12 +381,11 @@ export function ReleaseManagementScreen() {
               <select
                 id="edit-status"
                 value={status}
-                onChange={(e) => setStatus(e.target.value)}
+                onChange={(e) => setStatus(e.target.value === 'published' ? 'published' : 'draft')}
                 className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm bg-white"
               >
                 <option value="published">Published (Visible publicly)</option>
-                <option value="unpublished">Unpublished</option>
-                <option value="draft">Draft</option>
+                <option value="draft">Draft (Private)</option>
               </select>
             </div>
             {saveMessage && <p className="text-xs font-medium text-emerald-700">{saveMessage}</p>}
@@ -390,6 +397,40 @@ export function ReleaseManagementScreen() {
               {savingSettings ? 'Saving...' : 'Save Changes'}
             </button>
           </form>
+
+          <div className="pt-6 border-t border-slate-200 max-w-xl">
+            <h3 className="text-sm font-semibold text-red-700">Danger Zone</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Remove this app listing from APKHub. Your GitHub repository and releases are never touched.
+            </p>
+            {!confirmDelete ? (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="mt-3 px-4 py-2 rounded-xl border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-50 inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Listing
+              </button>
+            ) : (
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDeleteApp}
+                  className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-semibold hover:bg-red-800"
+                >
+                  Confirm Delete Listing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
         </section>
       )}
     </div>

@@ -1,13 +1,8 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { apps, developers } from '../db/schema.ts';
-import { publicRoutes } from './routes/publicRoutes.ts';
 import { authRoutes, handleGitHubOAuthCallback } from './routes/authRoutes.ts';
-import { developerRoutes } from './routes/developerRoutes.ts';
+import { githubRoutes } from './routes/githubRoutes.ts';
 import { webhookRoutes } from './routes/webhookRoutes.ts';
-import { adminRoutes } from './routes/adminRoutes.ts';
 import { createRateLimiter } from './rateLimit.ts';
 
 function getAppBaseUrl(): string {
@@ -51,20 +46,19 @@ export function createApp() {
     res.json({
       status: 'ok',
       service: 'apkhub',
-      dbConfigured: Boolean(process.env.SQL_HOST),
+      storage: 'firestore',
+      githubOAuthConfigured: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
     });
   });
 
-  // GitHub OAuth Popup Callbacks (both with and without trailing slash)
+  // GitHub OAuth Popup / Redirect Callbacks
   app.get(['/auth/github/callback', '/auth/github/callback/'], handleGitHubOAuthCallback);
 
-  // Core API Routes (mount specific prefixes before general /api public router)
+  // Stateless API Routes (auth + GitHub API proxy + webhooks)
   app.use('/api/auth', authRoutes);
-  app.use('/api/developer', developerRoutes);
-  app.use('/api/admin', adminRoutes);
-  app.use('/api', publicRoutes);
+  app.use('/api/github', githubRoutes);
 
-  // SEO: robots.txt and dynamic sitemap.xml
+  // SEO: robots.txt and sitemap.xml
   app.get('/robots.txt', (_req, res) => {
     const baseUrl = getAppBaseUrl();
     res.type('text/plain').send(
@@ -72,39 +66,21 @@ export function createApp() {
     );
   });
 
-  app.get('/sitemap.xml', async (_req, res) => {
+  app.get('/sitemap.xml', (_req, res) => {
     const baseUrl = getAppBaseUrl();
-    try {
-      const [publishedApps, activeDevs] = await Promise.all([
-        db.select({ slug: apps.slug, updatedAt: apps.updatedAt }).from(apps).where(eq(apps.status, 'published')),
-        db.select({ username: developers.username, updatedAt: developers.updatedAt }).from(developers),
-      ]);
-      const urls = [
-        `<url><loc>${baseUrl}/</loc></url>`,
-        `<url><loc>${baseUrl}/explore</loc></url>`,
-        `<url><loc>${baseUrl}/install-guide</loc></url>`,
-        ...publishedApps.map(
-          (a) =>
-            `<url><loc>${baseUrl}/apps/${encodeURIComponent(a.slug)}</loc><lastmod>${a.updatedAt.toISOString()}</lastmod></url>`
-        ),
-        ...activeDevs.map(
-          (d) =>
-            `<url><loc>${baseUrl}/developers/${encodeURIComponent(d.username)}</loc><lastmod>${d.updatedAt.toISOString()}</lastmod></url>`
-        ),
-      ];
-      res
-        .type('application/xml')
-        .send(
-          `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`
-        );
-    } catch {
-      res
-        .type('application/xml')
-        .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${baseUrl}/</loc></url></urlset>`);
-    }
+    const urls = [
+      `<url><loc>${baseUrl}/</loc></url>`,
+      `<url><loc>${baseUrl}/explore</loc></url>`,
+      `<url><loc>${baseUrl}/install-guide</loc></url>`,
+    ];
+    res
+      .type('application/xml')
+      .send(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`
+      );
   });
 
-  // Global JSON error handler so API errors never fall back to non-JSON HTML responses
+  // Global JSON error handler
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error('Unhandled Express error:', err);
     if (res.headersSent) return;

@@ -1,12 +1,12 @@
-// Session bearer token held strictly in JS memory (never in localStorage or sessionStorage)
-let inMemoryBearerToken: string | null = null;
+// Sealed GitHub session token held strictly in JS memory for embedded iframe fallback
+let inMemoryGitHubSealedToken: string | null = null;
 
-export function setApiToken(token: string | null) {
-  inMemoryBearerToken = token;
+export function setGitHubSealedToken(token: string | null) {
+  inMemoryGitHubSealedToken = token;
 }
 
-export function getApiToken(): string | null {
-  return inMemoryBearerToken;
+export function getGitHubSealedToken(): string | null {
+  return inMemoryGitHubSealedToken;
 }
 
 export class ApiError extends Error {
@@ -25,8 +25,8 @@ export async function apiRequest<T>(
   if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
     headers.set('Content-Type', 'application/json');
   }
-  if (inMemoryBearerToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${inMemoryBearerToken}`);
+  if (inMemoryGitHubSealedToken && !headers.has('X-GitHub-Sealed-Token')) {
+    headers.set('X-GitHub-Sealed-Token', inMemoryGitHubSealedToken);
   }
 
   const res = await fetch(path, {

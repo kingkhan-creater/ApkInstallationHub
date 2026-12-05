@@ -1,41 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CheckCircle2, Github, Loader2, Package, Search } from 'lucide-react';
 import { apiRequest } from '../../lib/api.ts';
+import {
+  createAppWithSyncedReleases,
+  fetchCategories,
+  type RepoPreviewInput,
+  type SyncedReleaseInput,
+} from '../../lib/firestoreStore.ts';
 import { formatBytes, formatDate, type Category } from '../../types/apkhub.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { AppIcon } from '../../components/AppVisuals.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
 import { UnauthorizedState } from '../../components/StateViews.tsx';
-
-interface GitHubRepoItem {
-  id: number;
-  name: string;
-  fullName: string;
-  owner: string;
-  htmlUrl: string;
-  description: string;
-  defaultBranch: string;
-  stargazersCount: number;
-}
-
-interface DetectedRelease {
-  githubReleaseId: number;
-  tagName: string;
-  releaseName: string;
-  releaseNotes: string;
-  publishedAt: string;
-  isPrerelease: boolean;
-  versionName: string;
-  versionCode: number;
-  apkAssets: Array<{
-    githubAssetId: number;
-    fileName: string;
-    sizeBytes: number;
-    downloadUrl: string;
-    architecture: string;
-  }>;
-}
 
 const STEPS = [
   'Select GitHub Repository',
@@ -47,18 +24,18 @@ const STEPS = [
 ];
 
 export function AddAppScreen() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, loginWithGoogle } = useAuth();
   const navigate = useNavigate();
 
   const [step, setStep] = useState(0);
   const [categories, setCategories] = useState<Category[]>([]);
 
   // Step 1: Repository selection
-  const [userRepos, setUserRepos] = useState<GitHubRepoItem[]>([]);
+  const [userRepos, setUserRepos] = useState<RepoPreviewInput[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
   const [repoInput, setRepoInput] = useState('');
-  const [selectedRepo, setSelectedRepo] = useState<GitHubRepoItem | null>(null);
-  const [detectedReleases, setDetectedReleases] = useState<DetectedRelease[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState<RepoPreviewInput | null>(null);
+  const [detectedReleases, setDetectedReleases] = useState<SyncedReleaseInput[]>([]);
   const [inspecting, setInspecting] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
 
@@ -85,10 +62,10 @@ export function AddAppScreen() {
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
-    apiRequest<{ categories: Category[] }>('/api/categories')
-      .then((res) => {
-        setCategories(res.categories);
-        if (res.categories[0]) setCategoryId(String(res.categories[0].id));
+    fetchCategories()
+      .then((cats) => {
+        setCategories(cats);
+        if (cats[0]) setCategoryId(cats[0].id);
       })
       .catch(() => {});
   }, []);
@@ -96,7 +73,7 @@ export function AddAppScreen() {
   useEffect(() => {
     if (!user?.githubConnected) return;
     setReposLoading(true);
-    apiRequest<{ repos: GitHubRepoItem[] }>('/api/developer/github/repos')
+    apiRequest<{ repos: RepoPreviewInput[] }>('/api/github/repos')
       .then((res) => setUserRepos(res.repos))
       .catch(() => {})
       .finally(() => setReposLoading(false));
@@ -109,9 +86,9 @@ export function AddAppScreen() {
     setInspectError(null);
     try {
       const res = await apiRequest<{
-        repository: GitHubRepoItem;
-        releases: DetectedRelease[];
-      }>(`/api/developer/github/inspect?fullName=${encodeURIComponent(cleaned)}`);
+        repository: RepoPreviewInput;
+        releases: SyncedReleaseInput[];
+      }>(`/api/github/inspect?fullName=${encodeURIComponent(cleaned)}`);
 
       setSelectedRepo(res.repository);
       setDetectedReleases(res.releases);
@@ -137,6 +114,11 @@ export function AddAppScreen() {
 
   const handlePublish = async () => {
     if (!selectedRepo) return;
+    if (!user?.firebaseSignedIn) {
+      setSubmitError('Please sign in with your Google account below to save this app listing in Firestore.');
+      return;
+    }
+
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -146,34 +128,42 @@ export function AddAppScreen() {
         .filter(Boolean);
 
       const validScreenshots = screenshotUrls
-        .filter((s) => s.imageUrl.trim() || s.caption.trim())
-        .map((s, idx) => ({
-          imageUrl: s.imageUrl.trim() || `svg://preview/${selectedRepo.name}/${idx + 1}`,
+        .filter((s) => s.imageUrl.trim())
+        .map((s) => ({
+          imageUrl: s.imageUrl.trim(),
           caption: s.caption.trim(),
         }));
 
-      const res = await apiRequest<{
-        app: { id: number; slug: string };
-      }>('/api/developer/apps', {
+      // Compute SHA-256 digests in memory via stateless backend proxy
+      const syncPreview = await apiRequest<{
+        repository: RepoPreviewInput;
+        releases: SyncedReleaseInput[];
+      }>('/api/github/sync-preview', {
         method: 'POST',
-        body: JSON.stringify({
-          repoFullName: selectedRepo.fullName,
-          name,
-          packageName,
-          shortDescription,
-          fullDescription: fullDescription || shortDescription,
-          categoryId: categoryId ? Number(categoryId) : null,
-          tags: parsedTags,
-          websiteUrl,
-          privacyPolicyUrl,
-          supportUrl,
-          iconUrl,
-          screenshots: validScreenshots,
-          publish: publishMode === 'published',
-        }),
+        body: JSON.stringify({ fullName: selectedRepo.fullName }),
       });
 
-      navigate(`/dashboard/apps/${res.app.id}/releases`);
+      const chosenCategory = categories.find((c) => c.id === categoryId) || categories[0] || null;
+
+      const created = await createAppWithSyncedReleases({
+        ownerUid: user.uid,
+        repository: syncPreview.repository,
+        releases: syncPreview.releases,
+        name,
+        packageName,
+        shortDescription,
+        fullDescription: fullDescription || shortDescription,
+        category: chosenCategory,
+        tags: parsedTags,
+        websiteUrl,
+        privacyPolicyUrl,
+        supportUrl,
+        iconUrl,
+        screenshots: validScreenshots,
+        publish: publishMode === 'published',
+      });
+
+      navigate(`/dashboard/apps/${created.id}/releases`);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to publish application.');
     } finally {
@@ -186,7 +176,7 @@ export function AddAppScreen() {
     return (
       <UnauthorizedState
         title="Sign in to Publish an App"
-        description="Connect your GitHub or Google account to select a repository and publish Android APK releases."
+        description="Sign in with Google and connect GitHub to select a repository and publish Android APK releases."
       />
     );
   }
@@ -216,7 +206,6 @@ export function AddAppScreen() {
         </p>
       </div>
 
-      {/* Step Indicator */}
       <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
         {STEPS.map((label, idx) => (
           <button
@@ -240,7 +229,6 @@ export function AddAppScreen() {
         ))}
       </div>
 
-      {/* Step Content */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6">
         {step === 0 && (
           <div className="space-y-6">
@@ -666,6 +654,24 @@ export function AddAppScreen() {
               APKHub will index your GitHub releases, detect APK assets, and calculate SHA-256 checksums without storing APK binaries on our servers.
             </p>
 
+            {!user.firebaseSignedIn && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2">
+                <div className="text-xs font-semibold text-amber-950">
+                  Google Developer Verification Required to Save
+                </div>
+                <p className="text-xs text-amber-900">
+                  Sign in with Google now (your entered app details will stay intact) so Firestore can store this app under your developer UID.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void loginWithGoogle()}
+                  className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                >
+                  Sign in with Google
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
@@ -712,7 +718,7 @@ export function AddAppScreen() {
               </button>
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !user.firebaseSignedIn}
                 onClick={handlePublish}
                 className="px-6 py-3 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center gap-2"
               >

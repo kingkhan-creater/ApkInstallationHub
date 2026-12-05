@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   Activity,
+  Database,
   Flag,
   FolderKanban,
   LayoutDashboard,
@@ -11,36 +12,32 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import {
+  adminCreateCategory,
+  adminDeleteCategory,
+  adminModerateAppDoc,
+  adminSavePlatformSettings,
+  adminSeedCatalog,
+  adminToggleDeveloperFlag,
+  fetchAdminDashboardData,
+} from '../../lib/firestoreStore.ts';
 import { formatDate, type Category } from '../../types/apkhub.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
 import { ErrorState, ForbiddenState, LoadingState, UnauthorizedState } from '../../components/StateViews.tsx';
 
-interface AdminOverview {
-  metrics: {
-    totalApps: number;
-    activeDevelopers: number;
-    totalDownloads: number;
-    pendingReviews: number;
-    openReports: number;
-  };
-  recentReleases: Array<{
-    id: number;
-    tagName: string;
-    releaseName: string;
-    publishedAt: string | null;
-    appId: number;
-    appName: string;
-    appSlug: string;
-  }>;
+interface AdminMetrics {
+  totalApps: number;
+  activeDevelopers: number;
+  totalDownloads: number;
+  pendingReviews: number;
+  openReports: number;
 }
 
 interface AdminDeveloperRow {
-  id: number;
+  id: string;
   username: string;
   displayName: string;
-  userEmail: string;
   isVerified: boolean;
   isFeatured: boolean;
   isSuspended: boolean;
@@ -48,12 +45,12 @@ interface AdminDeveloperRow {
 }
 
 interface AuditLogRow {
-  id: number;
-  actorUserId: number | null;
+  id: string;
+  actorUid: string;
   action: string;
   targetType: string;
   targetId: string;
-  metadataJson: Record<string, unknown>;
+  summary: string;
   createdAt: string;
 }
 
@@ -73,38 +70,38 @@ export function AdminDashboardScreen() {
             ? 'settings'
             : 'overview';
 
-  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
   const [developers, setDevelopers] = useState<AdminDeveloperRow[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
-  const [settings, setSettings] = useState<Record<string, unknown>>({});
-  const [featuredApps, setFeaturedApps] = useState<Array<{ id: number; name: string; slug: string; featured: { label: string } | null }>>([]);
+  const [platformName, setPlatformName] = useState('APKHub');
+  const [allowPublicDemoApps, setAllowPublicDemoApps] = useState(true);
+  const [requireAdminReviewBeforePublish, setRequireAdminReviewBeforePublish] = useState(false);
+  const [apps, setApps] = useState<
+    Array<{ id: string; name: string; slug: string; status: string; latestVersionName: string; featured: { label: string } | null }>
+  >([]);
 
   const [newCatName, setNewCatName] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
   const [loading, setLoading] = useState(true);
+  const [seeding, setSeeding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    if (!user || user.role !== 'admin') return;
+    if (!user || !user.firebaseSignedIn || user.role !== 'admin') return;
     setLoading(true);
     setError(null);
     try {
-      const [ov, devs, cats, audit, sett, allApps] = await Promise.all([
-        apiRequest<AdminOverview>('/api/admin/overview'),
-        apiRequest<{ developers: AdminDeveloperRow[] }>('/api/admin/developers'),
-        apiRequest<{ categories: Category[] }>('/api/categories'),
-        apiRequest<{ logs: AuditLogRow[] }>('/api/admin/audit-logs'),
-        apiRequest<{ settings: Record<string, unknown> }>('/api/admin/settings'),
-        apiRequest<{ apps: Array<{ id: number; name: string; slug: string; featured: { label: string } | null }> }>('/api/admin/apps'),
-      ]);
-      setOverview(ov);
-      setDevelopers(devs.developers);
-      setCategories(cats.categories);
-      setLogs(audit.logs);
-      setSettings(sett.settings);
-      setFeaturedApps(allApps.apps);
+      const res = await fetchAdminDashboardData();
+      setMetrics(res.metrics);
+      setDevelopers(res.developers);
+      setCategories(res.categories);
+      setLogs(res.logs);
+      setApps(res.apps);
+      setPlatformName(res.settings.platformName || 'APKHub');
+      setAllowPublicDemoApps(res.settings.allowPublicDemoApps ?? true);
+      setRequireAdminReviewBeforePublish(res.settings.requireAdminReviewBeforePublish ?? false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load admin console.');
     } finally {
@@ -113,16 +110,13 @@ export function AdminDashboardScreen() {
   }, [user]);
 
   useEffect(() => {
-    if (user?.role === 'admin') loadData();
+    if (user?.firebaseSignedIn && user.role === 'admin') void loadData();
     else if (!authLoading) setLoading(false);
   }, [user, authLoading, loadData]);
 
-  const toggleDevFlag = async (devId: number, field: 'isVerified' | 'isFeatured' | 'isSuspended', value: boolean) => {
+  const toggleDevFlag = async (devId: string, field: 'isVerified' | 'isFeatured' | 'isSuspended', value: boolean) => {
     try {
-      await apiRequest(`/api/admin/developers/${devId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ [field]: value }),
-      });
+      await adminToggleDeveloperFlag(devId, field, value);
       await loadData();
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Failed to update developer.');
@@ -133,10 +127,7 @@ export function AdminDashboardScreen() {
     e.preventDefault();
     if (!newCatName.trim()) return;
     try {
-      await apiRequest('/api/admin/categories', {
-        method: 'POST',
-        body: JSON.stringify({ name: newCatName.trim(), description: newCatDesc.trim() }),
-      });
+      await adminCreateCategory(newCatName.trim(), newCatDesc.trim());
       setNewCatName('');
       setNewCatDesc('');
       await loadData();
@@ -145,21 +136,18 @@ export function AdminDashboardScreen() {
     }
   };
 
-  const handleDeleteCategory = async (id: number) => {
+  const handleDeleteCategory = async (id: string) => {
     try {
-      await apiRequest(`/api/admin/categories/${id}`, { method: 'DELETE' });
+      await adminDeleteCategory(id);
       await loadData();
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Failed to delete category.');
     }
   };
 
-  const handleToggleFeatured = async (appId: number, featured: boolean) => {
+  const handleToggleFeatured = async (appId: string, featured: boolean) => {
     try {
-      await apiRequest(`/api/admin/apps/${appId}/moderate`, {
-        method: 'PATCH',
-        body: JSON.stringify({ featured, featureLabel: 'Featured' }),
-      });
+      await adminModerateAppDoc(appId, { featured, featuredLabel: 'Featured' });
       await loadData();
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Failed to update featured state.');
@@ -169,20 +157,35 @@ export function AdminDashboardScreen() {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiRequest('/api/admin/settings', {
-        method: 'PATCH',
-        body: JSON.stringify({ settings }),
+      await adminSavePlatformSettings({
+        platformName,
+        allowPublicDemoApps,
+        requireAdminReviewBeforePublish,
       });
-      setStatusMessage('Platform settings saved.');
+      setStatusMessage('Platform settings saved to Firestore.');
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Failed to save settings.');
     }
   };
 
-  if (authLoading || (user?.role === 'admin' && loading)) {
+  const handleSeedCatalog = async () => {
+    setSeeding(true);
+    setStatusMessage(null);
+    try {
+      const msg = await adminSeedCatalog();
+      setStatusMessage(msg);
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to seed catalog.');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  if (authLoading || (user?.firebaseSignedIn && user.role === 'admin' && loading)) {
     return <LoadingState message="Loading admin console..." />;
   }
-  if (!user) return <UnauthorizedState />;
+  if (!user || !user.firebaseSignedIn) return <UnauthorizedState />;
   if (user.role !== 'admin') {
     return <ForbiddenState message="Administrator role is required to access moderation and platform settings." />;
   }
@@ -233,20 +236,31 @@ export function AdminDashboardScreen() {
             </div>
           )}
 
-          {section === 'overview' && overview && (
+          {section === 'overview' && metrics && (
             <>
-              <div>
-                <h1 className="font-display text-2xl font-bold text-slate-900">Admin Overview</h1>
-                <p className="text-sm text-slate-500 mt-0.5">Moderation queue, release telemetry, and directory health</p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">Admin Overview</h1>
+                  <p className="text-sm text-slate-500 mt-0.5">Firestore moderation queue, catalog health, and directory tools</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={handleSeedCatalog}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 hover:bg-slate-50 inline-flex items-center gap-2 self-start sm:self-auto disabled:opacity-50"
+                >
+                  <Database className="w-3.5 h-3.5 text-emerald-700" />
+                  {seeding ? 'Seeding Firestore...' : 'Seed Default Categories & Demo Apps'}
+                </button>
               </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
                 {[
-                  { label: 'Total Apps', val: overview.metrics.totalApps },
-                  { label: 'Active Developers', val: overview.metrics.activeDevelopers },
-                  { label: 'Downloads', val: overview.metrics.totalDownloads },
-                  { label: 'Pending Reviews', val: overview.metrics.pendingReviews },
-                  { label: 'Open Reports', val: overview.metrics.openReports },
+                  { label: 'Total Apps', val: metrics.totalApps },
+                  { label: 'Active Developers', val: metrics.activeDevelopers },
+                  { label: 'Downloads', val: metrics.totalDownloads },
+                  { label: 'Pending Reviews', val: metrics.pendingReviews },
+                  { label: 'Open Reports', val: metrics.openReports },
                 ].map((kpi) => (
                   <div key={kpi.label} className="rounded-2xl border border-slate-200 bg-white p-4">
                     <div className="text-xs text-slate-500">{kpi.label}</div>
@@ -259,21 +273,23 @@ export function AdminDashboardScreen() {
 
               <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
                 <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-                  <h2 className="font-display font-bold text-base text-slate-900">Recent Releases</h2>
+                  <h2 className="font-display font-bold text-base text-slate-900">Apps in Directory</h2>
                   <Link to="/admin/apps" className="text-xs font-semibold text-emerald-700">
                     Moderate Apps
                   </Link>
                 </div>
                 <div className="divide-y divide-slate-100 text-sm">
-                  {overview.recentReleases.map((r) => (
-                    <div key={r.id} className="px-6 py-3.5 flex items-center justify-between gap-4">
+                  {apps.slice(0, 8).map((a) => (
+                    <div key={a.id} className="px-6 py-3.5 flex items-center justify-between gap-4">
                       <div>
-                        <Link to={`/admin/apps/${r.appId}`} className="font-semibold text-slate-900 hover:text-emerald-700">
-                          {r.appName}
+                        <Link to={`/admin/apps/${a.id}`} className="font-semibold text-slate-900 hover:text-emerald-700">
+                          {a.name}
                         </Link>
-                        <span className="font-mono text-xs text-slate-500 ml-2">{r.tagName}</span>
+                        <span className="font-mono text-xs text-slate-500 ml-2">
+                          {a.latestVersionName ? `v${a.latestVersionName}` : a.status}
+                        </span>
                       </div>
-                      <span className="text-xs text-slate-500">{formatDate(r.publishedAt)}</span>
+                      <span className="text-xs capitalize text-slate-500">{a.status}</span>
                     </div>
                   ))}
                 </div>
@@ -294,7 +310,7 @@ export function AdminDashboardScreen() {
                         {dev.displayName} <span className="font-mono text-xs text-slate-500">@{dev.username}</span>
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
-                        {dev.userEmail} · Joined {formatDate(dev.createdAt)}
+                        Joined {formatDate(dev.createdAt)}
                         {dev.isSuspended && ' · SUSPENDED'}
                       </div>
                     </div>
@@ -389,7 +405,7 @@ export function AdminDashboardScreen() {
                 <h1 className="font-display font-bold text-lg text-slate-900">Featured Apps</h1>
               </div>
               <div className="divide-y divide-slate-100">
-                {featuredApps.map((app) => (
+                {apps.map((app) => (
                   <div key={app.id} className="p-4 flex items-center justify-between gap-4">
                     <div>
                       <div className="font-semibold text-sm text-slate-900">{app.name}</div>
@@ -446,18 +462,24 @@ export function AdminDashboardScreen() {
                   <input
                     id="plat-name"
                     type="text"
-                    value={String(settings.platformName || 'APKHub')}
-                    onChange={(e) => setSettings({ ...settings, platformName: e.target.value })}
+                    value={platformName}
+                    onChange={(e) => setPlatformName(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
                 <label className="flex items-center gap-2 text-sm text-slate-700">
                   <input
                     type="checkbox"
-                    checked={Boolean(settings.requireAdminReviewBeforePublish)}
-                    onChange={(e) =>
-                      setSettings({ ...settings, requireAdminReviewBeforePublish: e.target.checked })
-                    }
+                    checked={allowPublicDemoApps}
+                    onChange={(e) => setAllowPublicDemoApps(e.target.checked)}
+                  />
+                  Show demo showcase applications in public catalog
+                </label>
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={requireAdminReviewBeforePublish}
+                    onChange={(e) => setRequireAdminReviewBeforePublish(e.target.checked)}
                   />
                   Require manual administrator review before new listings become public
                 </label>

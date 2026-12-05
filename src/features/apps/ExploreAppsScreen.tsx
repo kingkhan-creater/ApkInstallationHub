@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
-import { apiRequest } from '../../lib/api.ts';
+import { fetchCategories, searchPublishedApps } from '../../lib/firestoreStore.ts';
 import type { AppCardItem, Category } from '../../types/apkhub.ts';
 import { AppCard } from '../../components/AppCard.tsx';
 import { Ads } from '../../components/Ads.tsx';
@@ -30,8 +30,8 @@ export function ExploreAppsScreen() {
   }, [q]);
 
   useEffect(() => {
-    apiRequest<{ categories: Category[] }>('/api/categories')
-      .then((res) => setCategories(res.categories))
+    fetchCategories()
+      .then((cats) => setCategories(cats))
       .catch(() => {});
   }, []);
 
@@ -41,20 +41,14 @@ export function ExploreAppsScreen() {
       else setLoading(true);
       setError(null);
       try {
-        const params = new URLSearchParams();
-        if (q) params.set('q', q);
-        if (category) params.set('category', category);
-        if (tag) params.set('tag', tag);
-        params.set('sort', sort);
-        params.set('page', String(pageNum));
-        params.set('limit', '12');
-
-        const res = await apiRequest<{
-          apps: AppCardItem[];
-          total: number;
-          hasMore: boolean;
-        }>(`/api/apps?${params.toString()}`);
-
+        const res = await searchPublishedApps({
+          q,
+          category,
+          tag,
+          sort,
+          page: pageNum,
+          limitCount: 12,
+        });
         setApps((prev) => (append ? [...prev, ...res.apps] : res.apps));
         setTotal(res.total);
         setHasMore(res.hasMore);
@@ -69,7 +63,7 @@ export function ExploreAppsScreen() {
   );
 
   useEffect(() => {
-    fetchApps(1, false);
+    void fetchApps(1, false);
   }, [fetchApps]);
 
   const updateFilter = (updates: Record<string, string | null>) => {
@@ -92,7 +86,7 @@ export function ExploreAppsScreen() {
     const next = new URLSearchParams(searchParams);
     next.set('page', String(nextPage));
     setSearchParams(next, { replace: true });
-    fetchApps(nextPage, true);
+    void fetchApps(nextPage, true);
   };
 
   return (
@@ -113,7 +107,6 @@ export function ExploreAppsScreen() {
           </p>
         </div>
 
-        {/* Sort Segmented Control */}
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start md:self-auto" role="group" aria-label="Sort apps">
           {[
             { id: 'newest', label: 'Newest' },
@@ -136,7 +129,6 @@ export function ExploreAppsScreen() {
         </div>
       </div>
 
-      {/* Search & Category Controls */}
       <div className="mt-6 space-y-4">
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
@@ -171,7 +163,6 @@ export function ExploreAppsScreen() {
           </button>
         </form>
 
-        {/* Category Filter Buttons */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 shrink-0 mr-1">
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -224,7 +215,6 @@ export function ExploreAppsScreen() {
         )}
       </div>
 
-      {/* Results */}
       <div className="mt-6">
         {loading && <LoadingState message="Searching catalog..." />}
 
@@ -234,13 +224,22 @@ export function ExploreAppsScreen() {
 
         {!loading && !error && apps.length === 0 && (
           <EmptyState
-            title={q ? `No apps matched "${q}"` : 'No matching apps found'}
-            description="Try searching with a different keyword, package name, or reset the selected category filter."
-            actionLabel="Reset Filters"
-            onAction={() => {
-              setQueryInput('');
-              setSearchParams({});
-            }}
+            title={q ? `No apps matched "${q}"` : 'No published apps yet'}
+            description={
+              q
+                ? 'Try searching with a different keyword, package name, or reset the selected category filter.'
+                : 'Be the first developer to publish an Android APK release straight from GitHub.'
+            }
+            actionLabel={q ? 'Reset Filters' : 'Publish Your App'}
+            actionTo={q ? undefined : '/dashboard/apps/new'}
+            onAction={
+              q
+                ? () => {
+                    setQueryInput('');
+                    setSearchParams({});
+                  }
+                : undefined
+            }
           />
         )}
 
