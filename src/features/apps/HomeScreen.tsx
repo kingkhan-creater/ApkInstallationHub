@@ -2,7 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, Github, Search, ShieldCheck } from 'lucide-react';
 import { fetchHomeCatalog } from '../../lib/firestoreStore.ts';
-import type { AppCardItem, Category } from '../../types/apkhub.ts';
+import {
+  fdroidItemToAppCard,
+  type AppCardItem,
+  type Category,
+  type FDroidSearchItem,
+} from '../../types/apkhub.ts';
 import { AppCard } from '../../components/AppCard.tsx';
 import { DeveloperAvatar } from '../../components/AppVisuals.tsx';
 import { Ads } from '../../components/Ads.tsx';
@@ -36,8 +41,32 @@ export function HomeScreen() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchHomeCatalog();
-      setData(res);
+      const [res, fdroidRes] = await Promise.all([
+        fetchHomeCatalog(),
+        fetch('/api/fdroid/browse')
+          .then(async (r) => (r.ok ? ((await r.json()) as { apps?: FDroidSearchItem[] }) : { apps: [] }))
+          .catch(() => ({ apps: [] as FDroidSearchItem[] })),
+      ]);
+
+      const fdroidCards = (fdroidRes.apps || []).map(fdroidItemToAppCard);
+      const mergeWithLive = (primary: AppCardItem[], startIdx: number, count: number): AppCardItem[] => {
+        const out = [...primary];
+        const seen = new Set(out.map((a) => a.packageName.toLowerCase()).filter(Boolean));
+        for (let i = startIdx; i < fdroidCards.length && out.length < count; i += 1) {
+          const candidate = fdroidCards[i];
+          if (seen.has(candidate.packageName.toLowerCase())) continue;
+          seen.add(candidate.packageName.toLowerCase());
+          out.push(candidate);
+        }
+        return out.slice(0, count);
+      };
+
+      setData({
+        ...res,
+        newReleases: mergeWithLive(res.newReleases, 0, 6),
+        recentlyUpdated: mergeWithLive(res.recentlyUpdated, 7, 6),
+        popularApps: mergeWithLive(res.popularApps, 0, 6),
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load APKHub catalog.');
     } finally {
@@ -108,12 +137,6 @@ export function HomeScreen() {
                 >
                   Explore Apps
                   <ArrowRight className="w-4 h-4" />
-                </Link>
-                <Link
-                  to="/explore?source=fdroid"
-                  className="px-5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-emerald-900 text-sm font-semibold hover:bg-emerald-100/70 transition-colors whitespace-nowrap"
-                >
-                  Open Source (F-Droid)
                 </Link>
                 <Link
                   to="/dashboard/apps/new"

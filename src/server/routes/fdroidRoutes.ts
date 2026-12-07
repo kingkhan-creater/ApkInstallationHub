@@ -1,5 +1,6 @@
 import express from 'express';
 import {
+  browseFDroidApps,
   FDroidApiError,
   fetchFDroidPackageDetail,
   getFeaturedFDroidApps,
@@ -29,6 +30,21 @@ fdroidRoutes.get('/featured', fdroidRateLimiter, async (_req, res) => {
     }
     console.error('GET /api/fdroid/featured error:', error);
     return res.status(500).json({ error: 'Unable to load featured F-Droid apps.' });
+  }
+});
+
+// GET /api/fdroid/browse?category=... — browse hundreds of open-source F-Droid apps & categories
+fdroidRoutes.get('/browse', fdroidRateLimiter, async (req, res) => {
+  try {
+    const category = typeof req.query.category === 'string' ? req.query.category.slice(0, 64) : '';
+    const apps = await browseFDroidApps(category);
+    return res.json({ apps, category: category.trim() });
+  } catch (error) {
+    if (error instanceof FDroidApiError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('GET /api/fdroid/browse error:', error);
+    return res.status(500).json({ error: 'Unable to browse F-Droid catalog.' });
   }
 });
 

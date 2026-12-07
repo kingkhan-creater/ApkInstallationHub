@@ -52,6 +52,7 @@ export interface AppCardItem {
   verification: VerificationSummary;
   showRepoPublicly?: boolean;
   sourceType?: 'github' | 'fdroid' | string;
+  detailPath?: string;
   featured: { label: string; position: number } | null;
   tags: Array<{ name: string; slug: string }>;
 }
@@ -62,6 +63,7 @@ export interface FDroidSearchItem {
   summary: string;
   iconUrl: string;
   fdroidUrl: string;
+  categoryName?: string;
 }
 
 export interface FDroidReleaseAsset {
@@ -192,4 +194,37 @@ export function formatDate(dateStr: string | null | undefined): string {
     month: 'short',
     day: 'numeric',
   });
+}
+
+export function fdroidItemToAppCard(item: FDroidSearchItem): AppCardItem {
+  return {
+    id: `fdroid_live:${item.packageName}`,
+    slug: item.packageName,
+    name: item.name,
+    packageName: item.packageName,
+    shortDescription: item.summary,
+    iconUrl: item.iconUrl,
+    latestVersionName: '',
+    latestVersionCode: 0,
+    downloadCount: 0,
+    isDemo: false,
+    publishedAt: null,
+    updatedAt: new Date().toISOString(),
+    category: {
+      id: 'open-source',
+      slug: 'open-source',
+      name: item.categoryName || 'Open Source',
+    },
+    developer: null,
+    verification: {
+      githubConnected: false,
+      repositoryVerified: true,
+      platformReviewed: false,
+    },
+    showRepoPublicly: true,
+    sourceType: 'fdroid',
+    detailPath: `/apps/fdroid/${encodeURIComponent(item.packageName)}`,
+    featured: null,
+    tags: [{ name: 'Open Source', slug: 'open-source' }],
+  };
 }

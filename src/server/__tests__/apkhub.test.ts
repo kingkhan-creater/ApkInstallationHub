@@ -21,6 +21,7 @@ import {
 } from '../apkMetadata.ts';
 import {
   isValidFDroidPackageName,
+  parseFDroidDirectoryHtml,
   parseFDroidPackageHtml,
   parseFDroidSearchResponse,
 } from '../fdroidService.ts';
@@ -292,6 +293,32 @@ describe('F-Droid Open-Source Catalog Parsers & SSRF Guards', () => {
       minSdk: 23,
       architectures: ['arm64-v8a', 'x86_64'],
       downloadUrl: 'https://f-droid.org/repo/org.schabi.newpipe_1017.apk',
+    });
+  });
+
+  it('parses F-Droid directory and category index pages accurately', () => {
+    const dirHtml = `
+      <a class="package-header" href="/en/packages/com.torchclient.game/">
+        <img class="package-icon" src="https://f-droid.org/repo/com.torchclient.game/en-US/icon.png" />
+        <div class="package-info">
+          <h4 class="package-name">Torch Client</h4>
+          <div class="package-desc"><span class="package-summary">Minecraft client in Rust</span></div>
+        </div>
+      </a>
+      <a class="package-header" href="/en/packages/bad/../pkg/">
+        <img class="package-icon" src="http://evil.local/icon.png" />
+        <div class="package-info"><h4 class="package-name">Bad</h4></div>
+      </a>
+    `;
+
+    const items = parseFDroidDirectoryHtml(dirHtml, 'Open Source Games');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      packageName: 'com.torchclient.game',
+      name: 'Torch Client',
+      summary: 'Minecraft client in Rust',
+      categoryName: 'Open Source Games',
+      iconUrl: 'https://f-droid.org/repo/com.torchclient.game/en-US/icon.png',
     });
   });
 });

@@ -139,7 +139,7 @@ export function FDroidAppDetailScreen() {
       <nav aria-label="Breadcrumb" className="text-xs text-slate-500 flex items-center gap-2 mb-6">
         <Link to="/" className="hover:text-slate-900">Home</Link>
         <span aria-hidden="true">/</span>
-        <Link to="/explore?source=fdroid" className="hover:text-slate-900">Open Source (F-Droid)</Link>
+        <Link to="/explore" className="hover:text-slate-900">Explore Apps</Link>
         <span aria-hidden="true">/</span>
         <span className="text-slate-900 font-medium truncate">{pkg.name}</span>
       </nav>
