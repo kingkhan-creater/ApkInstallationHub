@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Package, Smartphone } from 'lucide-react';
+import { isAllowedImageSrc } from '../lib/imageUpload.ts';
 
 const ICON_PALETTES = [
   { bg: 'bg-emerald-700', accent: 'text-emerald-100', ring: 'border-emerald-600/20' },
@@ -39,7 +40,7 @@ export function AppIcon({
     .map((w) => w[0]?.toUpperCase() ?? '')
     .join('') || 'AP';
 
-  if (iconUrl && iconUrl.startsWith('http') && !failed) {
+  if (iconUrl && isAllowedImageSrc(iconUrl) && !failed) {
     return (
       <img
         src={iconUrl}
@@ -81,7 +82,7 @@ export function DeveloperAvatar({
     .map((w) => w[0]?.toUpperCase() ?? '')
     .join('') || 'DV';
 
-  if (avatarUrl && avatarUrl.startsWith('http') && !failed) {
+  if (avatarUrl && isAllowedImageSrc(avatarUrl) && !failed) {
     return (
       <img
         src={avatarUrl}
@@ -115,9 +116,9 @@ export function ScreenshotPreview({
   index: number;
 }) {
   const [failed, setFailed] = useState(false);
-  const isCustomHttp = imageUrl.startsWith('http');
+  const isRenderable = isAllowedImageSrc(imageUrl);
 
-  if (isCustomHttp && !failed) {
+  if (isRenderable && !failed) {
     return (
       <figure className="shrink-0 w-56 sm:w-64 rounded-2xl border border-slate-200 bg-white overflow-hidden">
         <img

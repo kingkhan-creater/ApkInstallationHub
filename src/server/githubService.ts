@@ -18,6 +18,20 @@ export interface GitHubRepoSummary {
   stargazersCount: number;
   isPrivate: boolean;
   updatedAt: string;
+  permissions?: {
+    admin?: boolean;
+    maintain?: boolean;
+    push?: boolean;
+  };
+}
+
+export function verifyRepoOwnership(repo: GitHubRepoSummary, githubLogin: string): boolean {
+  const loginLower = githubLogin.trim().toLowerCase();
+  if (!loginLower) return false;
+  if (repo.owner.trim().toLowerCase() === loginLower) {
+    return true;
+  }
+  return Boolean(repo.permissions?.admin || repo.permissions?.maintain || repo.permissions?.push);
 }
 
 export interface GitHubReleaseAssetRaw {
@@ -136,21 +150,28 @@ export async function fetchUserGitHubRepos(token: string): Promise<GitHubRepoSum
       stargazers_count: number;
       private: boolean;
       updated_at: string;
+      permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
     }>
-  >('https://api.github.com/user/repos?sort=updated&per_page=50&type=owner', token);
+  >(
+    'https://api.github.com/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member',
+    token
+  );
 
-  return raw.map((r) => ({
-    id: r.id,
-    name: r.name,
-    fullName: r.full_name,
-    owner: r.owner.login,
-    htmlUrl: r.html_url,
-    description: r.description || '',
-    defaultBranch: r.default_branch || 'main',
-    stargazersCount: r.stargazers_count || 0,
-    isPrivate: r.private,
-    updatedAt: r.updated_at,
-  }));
+  return raw
+    .filter((r) => !r.permissions || r.permissions.admin || r.permissions.maintain || r.permissions.push)
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      fullName: r.full_name,
+      owner: r.owner.login,
+      htmlUrl: r.html_url,
+      description: r.description || '',
+      defaultBranch: r.default_branch || 'main',
+      stargazersCount: r.stargazers_count || 0,
+      isPrivate: r.private,
+      updatedAt: r.updated_at,
+      permissions: r.permissions,
+    }));
 }
 
 export async function fetchGitHubRepo(
@@ -169,6 +190,7 @@ export async function fetchGitHubRepo(
     stargazers_count: number;
     private: boolean;
     updated_at: string;
+    permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
   }>(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, token);
 
   return {
@@ -182,6 +204,7 @@ export async function fetchGitHubRepo(
     stargazersCount: r.stargazers_count || 0,
     isPrivate: r.private,
     updatedAt: r.updated_at,
+    permissions: r.permissions,
   };
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Check, Copy, Download, ExternalLink, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronUp, Copy, Download, ShieldCheck } from 'lucide-react';
 import { fetchPublicAppBySlug, recordDownloadAndResolveAsset } from '../../lib/firestoreStore.ts';
 import { formatBytes, formatDate, type AppDetailData } from '../../types/apkhub.ts';
 import { AppIcon } from '../../components/AppVisuals.tsx';
@@ -18,6 +18,7 @@ export function DownloadScreen() {
   const [downloading, setDownloading] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [showChecksum, setShowChecksum] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const releaseIdParam = searchParams.get('release') || '';
@@ -71,10 +72,10 @@ export function DownloadScreen() {
 
       if (res.isDemo) {
         setDownloadMessage(
-          `Demo build verification complete. On a live developer listing, your browser downloads ${res.fileName} directly from GitHub Releases.`
+          `Demo build check complete. On a live developer listing, your browser downloads ${res.fileName} directly.`
         );
       } else {
-        setDownloadMessage(`Starting download of ${res.fileName} from GitHub Release...`);
+        setDownloadMessage(`Starting download of ${res.fileName}...`);
         const anchor = document.createElement('a');
         anchor.href = res.downloadUrl;
         anchor.rel = 'noopener noreferrer';
@@ -99,7 +100,7 @@ export function DownloadScreen() {
     <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
       <SeoHead
         title={`Download ${app.name} APK — APKHub`}
-        description={`Verify SHA-256 checksum and download ${app.name} directly from GitHub Releases.`}
+        description={`Download the original developer-signed ${app.name} Android APK.`}
         canonicalPath={`/apps/${app.slug}/download`}
       />
 
@@ -119,7 +120,7 @@ export function DownloadScreen() {
               Download {app.name}
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Source: GitHub Release · Original developer-signed APK
+              Original developer-signed Android APK
             </p>
           </div>
         </div>
@@ -127,7 +128,7 @@ export function DownloadScreen() {
         {!selectedRelease || !selectedAsset || selectedRelease.isDeletedUpstream ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
             {selectedRelease?.isDeletedUpstream
-              ? 'This release is unavailable because it was deleted from the upstream GitHub repository.'
+              ? 'This release is unavailable because it was removed by the developer.'
               : 'This release does not contain a supported APK asset.'}
           </div>
         ) : (
@@ -157,34 +158,7 @@ export function DownloadScreen() {
                 <dt className="text-slate-500">Architecture</dt>
                 <dd className="font-mono text-slate-900">{selectedAsset.architecture}</dd>
               </div>
-              <div className="py-3 flex justify-between gap-4">
-                <dt className="text-slate-500">Source</dt>
-                <dd className="text-slate-900 font-medium">GitHub Release</dd>
-              </div>
             </dl>
-
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-xs font-medium text-slate-500">SHA-256</span>
-                {selectedAsset.apkFileSha256 && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(selectedAsset.apkFileSha256);
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 1800);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700"
-                  >
-                    {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copied ? 'Copied' : 'Copy checksum'}
-                  </button>
-                )}
-              </div>
-              <div className="font-mono text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl p-3 break-all select-all">
-                {selectedAsset.apkFileSha256 || 'Checksum unavailable'}
-              </div>
-            </div>
 
             {downloadError && (
               <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
@@ -197,29 +171,49 @@ export function DownloadScreen() {
               </div>
             )}
 
-            <div className="space-y-3">
-              <button
-                type="button"
-                disabled={downloading}
-                onClick={handleDownload}
-                className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
-              >
-                <Download className="w-4 h-4" />
-                {downloading ? 'Preparing APK...' : 'Download APK'}
-              </button>
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={handleDownload}
+              className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <Download className="w-4 h-4" />
+              {downloading ? 'Preparing APK...' : 'Download APK'}
+            </button>
 
-              {!app.isDemo && (
-                <a
-                  href={selectedAsset.downloadUrl}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                  className="w-full py-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
+            {selectedAsset.apkFileSha256 && (
+              <div className="border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowChecksum((v) => !v)}
+                  className="w-full flex items-center justify-between text-xs font-medium text-slate-500 hover:text-slate-800 py-1"
                 >
-                  Open direct GitHub Release asset link
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
-            </div>
+                  <span>Verify SHA-256 checksum (optional)</span>
+                  {showChecksum ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </button>
+                {showChecksum && (
+                  <div className="mt-2 space-y-1.5">
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(selectedAsset.apkFileSha256);
+                          setCopied(true);
+                          setTimeout(() => setCopied(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700"
+                      >
+                        {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copied ? 'Copied' : 'Copy checksum'}
+                      </button>
+                    </div>
+                    <div className="font-mono text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl p-3 break-all select-all">
+                      {selectedAsset.apkFileSha256}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 space-y-1.5 leading-relaxed">
               <div className="flex items-center gap-1.5 font-semibold text-slate-900">

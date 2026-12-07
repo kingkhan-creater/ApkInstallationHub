@@ -80,6 +80,7 @@ export interface ReleaseItem {
   isPrerelease: boolean;
   isDeletedUpstream: boolean;
   isLatest: boolean;
+  isEnabled?: boolean;
   assets: ApkAssetItem[];
 }
 

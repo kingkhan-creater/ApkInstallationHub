@@ -33,6 +33,7 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
       'Category',
       'AppListing',
       'ReleaseRecord',
+      'AppMediaRecord',
       'ApkAssetRecord',
       'ReportRecord',
       'DownloadEvent',
@@ -42,6 +43,8 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     for (const entityName of requiredEntities) {
       expect(blueprint.entities[entityName]).toBeDefined();
     }
-    expect(Object.keys(blueprint.firestore).length).toBeGreaterThanOrEqual(11);
+    expect(rulesText).toContain('match /media/{mediaId}');
+    expect(rulesText).toContain('function isValidImageRef(val, maxLen)');
+    expect(Object.keys(blueprint.firestore).length).toBeGreaterThanOrEqual(12);
   });
 });

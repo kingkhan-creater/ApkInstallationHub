@@ -19,6 +19,7 @@ import {
 } from '../apkMetadata.ts';
 import { clearRateLimitBuckets, createRateLimiter } from '../rateLimit.ts';
 import { requireAdmin, type AuthRequest } from '../authMiddleware.ts';
+import { verifyRepoOwnership, type GitHubRepoSummary } from '../githubService.ts';
 
 describe('APKHub Cryptographic & OAuth Security', () => {
   it('validates OAuth state and rejects tampered state', () => {
@@ -182,5 +183,26 @@ describe('Rate Limiting & RBAC Authorization Guards', () => {
     } as AuthRequest;
     requireAdmin(adminReq, resMock as unknown as Response, next);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows repository owners and maintainers but blocks unrelated third-party repos', () => {
+    const baseRepo: GitHubRepoSummary = {
+      id: 1,
+      name: 'my-apk',
+      fullName: 'alice/my-apk',
+      owner: 'alice',
+      htmlUrl: 'https://github.com/alice/my-apk',
+      description: '',
+      defaultBranch: 'main',
+      stargazersCount: 5,
+      isPrivate: false,
+      updatedAt: new Date().toISOString(),
+      permissions: { admin: false, maintain: false, push: false },
+    };
+
+    expect(verifyRepoOwnership(baseRepo, 'alice')).toBe(true);
+    expect(verifyRepoOwnership({ ...baseRepo, permissions: { push: true } }, 'bob')).toBe(true);
+    expect(verifyRepoOwnership(baseRepo, 'bob')).toBe(false);
+    expect(verifyRepoOwnership(baseRepo, '')).toBe(false);
   });
 });

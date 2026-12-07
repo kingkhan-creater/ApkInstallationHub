@@ -130,13 +130,41 @@ function sanitizeTags(tags: string[]): string[] {
   return unique;
 }
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+function sanitizeImageRef(val: unknown, maxLen: number): string {
+  const s = String(val ?? '').trim();
+  if (!s) return '';
+  if (s.length > maxLen) return '';
+  if (/^https?:\/\//i.test(s) || SAFE_DATA_IMAGE_RE.test(s)) {
+    return s;
+  }
+  return '';
+}
+
 function sanitizeScreenshots(items: Array<{ imageUrl: string; caption?: string }>): string[] {
   const out: string[] = [];
   for (const item of items) {
-    const url = truncate(item.imageUrl, 500);
-    if (!url) continue;
-    out.push(url);
+    const raw = String(item.imageUrl ?? '').trim();
+    if (!raw || raw.length > 500 || !/^https?:\/\//i.test(raw)) continue;
+    out.push(raw);
     if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function sanitizeMediaEntries(
+  items: Array<{ imageUrl: string; caption?: string }>
+): Array<{ imageUrl: string; caption: string }> {
+  const out: Array<{ imageUrl: string; caption: string }> = [];
+  for (const item of items) {
+    const cleanUrl = sanitizeImageRef(item.imageUrl, 120000);
+    if (!cleanUrl) continue;
+    out.push({
+      imageUrl: cleanUrl,
+      caption: truncate(item.caption || '', 120),
+    });
+    if (out.length >= 6) break;
   }
   return out;
 }
@@ -630,6 +658,7 @@ async function fetchReleasesAndAssetsForApp(appId: string): Promise<ReleaseItem[
         isPrerelease: boolean;
         isDeletedUpstream: boolean;
         isLatest: boolean;
+        isEnabled?: boolean;
       };
       return {
         id: d.id,
@@ -641,6 +670,7 @@ async function fetchReleasesAndAssetsForApp(appId: string): Promise<ReleaseItem[
         isPrerelease: Boolean(data.isPrerelease),
         isDeletedUpstream: Boolean(data.isDeletedUpstream),
         isLatest: Boolean(data.isLatest),
+        isEnabled: data.isEnabled !== false,
         assets: assetsByReleaseId.get(d.id) || [],
       };
     });
@@ -650,6 +680,71 @@ async function fetchReleasesAndAssetsForApp(appId: string): Promise<ReleaseItem[
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `apps/${appId}/releases`);
+  }
+}
+
+async function fetchAppMediaScreenshots(
+  appId: string,
+  legacyScreenshots: string[]
+): Promise<Array<{ id: string; imageUrl: string; caption: string; sortOrder: number }>> {
+  try {
+    const mediaSnap = await getDocs(query(collection(db, 'apps', appId, 'media'), limit(10)));
+    if (!mediaSnap.empty) {
+      return mediaSnap.docs
+        .map((d) => {
+          const data = d.data() as {
+            imageUrl: string;
+            caption?: string;
+            sortOrder?: number;
+          };
+          return {
+            id: d.id,
+            imageUrl: data.imageUrl,
+            caption: data.caption || '',
+            sortOrder: Number(data.sortOrder ?? 0),
+          };
+        })
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+    }
+  } catch {
+    // Fall back gracefully to legacy screenshots field
+  }
+
+  return legacyScreenshots.map((url, idx) => ({
+    id: `shot_${idx + 1}`,
+    imageUrl: url,
+    caption: `Screen ${idx + 1}`,
+    sortOrder: idx,
+  }));
+}
+
+async function saveAppMediaScreenshots(
+  appId: string,
+  ownerUid: string,
+  items: Array<{ imageUrl: string; caption?: string }>
+): Promise<void> {
+  const sanitized = sanitizeMediaEntries(items);
+  try {
+    const existing = await getDocs(query(collection(db, 'apps', appId, 'media'), limit(16)));
+    for (const d of existing.docs) {
+      await deleteDoc(doc(db, 'apps', appId, 'media', d.id));
+    }
+    for (let idx = 0; idx < sanitized.length; idx += 1) {
+      const entry = sanitized[idx];
+      const mediaId = `shot_${idx + 1}`;
+      await setDoc(doc(db, 'apps', appId, 'media', mediaId), {
+        appId,
+        ownerUid,
+        kind: 'screenshot',
+        imageUrl: entry.imageUrl,
+        caption: entry.caption,
+        sortOrder: idx,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `apps/${appId}/media`);
   }
 }
 
@@ -687,7 +782,12 @@ export async function fetchPublicAppBySlug(slug: string): Promise<AppDetailData 
       // Non-fatal
     }
 
-    const releases = await fetchReleasesAndAssetsForApp(appDoc.id);
+    const [allReleases, screenshots] = await Promise.all([
+      fetchReleasesAndAssetsForApp(appDoc.id),
+      fetchAppMediaScreenshots(appDoc.id, Array.isArray(raw.screenshots) ? raw.screenshots : []),
+    ]);
+
+    const visibleReleases = allReleases.filter((r) => r.isEnabled !== false);
 
     return {
       ...base,
@@ -713,13 +813,8 @@ export async function fetchPublicAppBySlug(slug: string): Promise<AppDetailData 
             lastSyncedAt: timestampToIso(raw.lastSyncedAt),
           }
         : null,
-      screenshots: (Array.isArray(raw.screenshots) ? raw.screenshots : []).map((url, idx) => ({
-        id: `shot_${idx + 1}`,
-        imageUrl: url,
-        caption: `Screen ${idx + 1}`,
-        sortOrder: idx,
-      })),
-      releases,
+      screenshots,
+      releases: visibleReleases,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `apps/${slug}`);
@@ -993,6 +1088,8 @@ export async function createAppWithSyncedReleases(params: {
   ownerUid: string;
   repository: RepoPreviewInput;
   releases: SyncedReleaseInput[];
+  selectedReleaseIds?: number[];
+  defaultReleaseId?: number | null;
   name: string;
   packageName: string;
   shortDescription: string;
@@ -1018,10 +1115,18 @@ export async function createAppWithSyncedReleases(params: {
     isVerified: boolean;
   };
 
-  // Compute latest stable release with APK assets
   const nonDraftReleases = releases.filter((r) => !r.isDraft);
-  let latestRel = nonDraftReleases.find((r) => !r.isPrerelease && r.apkAssets.length > 0);
-  if (!latestRel) latestRel = nonDraftReleases.find((r) => r.apkAssets.length > 0);
+  const selectedSet = params.selectedReleaseIds ? new Set(params.selectedReleaseIds) : null;
+  const enabledReleases = selectedSet
+    ? nonDraftReleases.filter((r) => selectedSet.has(r.githubReleaseId))
+    : nonDraftReleases;
+
+  let latestRel =
+    (params.defaultReleaseId
+      ? enabledReleases.find((r) => r.githubReleaseId === params.defaultReleaseId && r.apkAssets.length > 0)
+      : undefined) ||
+    enabledReleases.find((r) => !r.isPrerelease && r.apkAssets.length > 0) ||
+    enabledReleases.find((r) => r.apkAssets.length > 0);
 
   const latestVersionName = latestRel ? truncate(latestRel.versionName, 64) : '';
   const latestVersionCode = latestRel ? Number(latestRel.versionCode || 0) : 0;
@@ -1033,6 +1138,7 @@ export async function createAppWithSyncedReleases(params: {
 
   const sanitizedTags = sanitizeTags(params.tags);
   const sanitizedShots = sanitizeScreenshots(params.screenshots);
+  const cleanIconUrl = sanitizeImageRef(params.iconUrl, 24000);
 
   const appDocPayload = {
     ownerUid,
@@ -1045,9 +1151,12 @@ export async function createAppWithSyncedReleases(params: {
     slug,
     name: truncate(params.name, 100) || repository.name,
     packageName: truncate(params.packageName, 150),
-    shortDescription: truncate(params.shortDescription, 220) || truncate(repository.description, 220) || 'Android application on GitHub Releases',
+    shortDescription:
+      truncate(params.shortDescription, 220) ||
+      truncate(repository.description, 220) ||
+      'Android application on GitHub Releases',
     fullDescription: truncate(params.fullDescription || params.shortDescription, 8000),
-    iconUrl: truncate(params.iconUrl, 500),
+    iconUrl: cleanIconUrl,
     websiteUrl: truncate(params.websiteUrl || repository.htmlUrl, 300),
     privacyPolicyUrl: truncate(params.privacyPolicyUrl, 300),
     supportUrl: truncate(params.supportUrl, 300),
@@ -1083,9 +1192,14 @@ export async function createAppWithSyncedReleases(params: {
     handleFirestoreError(error, OperationType.CREATE, `apps/${appId}`);
   }
 
+  if (params.screenshots.some((s) => s.imageUrl.trim())) {
+    await saveAppMediaScreenshots(appId, ownerUid, params.screenshots);
+  }
+
   for (const rel of nonDraftReleases) {
     const releaseId = sanitizeValidId(`rel_${rel.githubReleaseId}`, 100);
-    const isLatest = Boolean(latestRel && rel.githubReleaseId === latestRel.githubReleaseId);
+    const isEnabled = selectedSet ? selectedSet.has(rel.githubReleaseId) : true;
+    const isLatest = Boolean(isEnabled && latestRel && rel.githubReleaseId === latestRel.githubReleaseId);
     const publishedDate = rel.publishedAt ? new Date(rel.publishedAt) : new Date();
     const publishedTs = Number.isNaN(publishedDate.getTime())
       ? Timestamp.now()
@@ -1104,6 +1218,7 @@ export async function createAppWithSyncedReleases(params: {
         isDraft: false,
         isDeletedUpstream: false,
         isLatest,
+        isEnabled,
         publishedAt: publishedTs,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1149,7 +1264,10 @@ export async function fetchManagedAppDetail(appId: string) {
     const appSnap = await getDoc(doc(db, 'apps', appId));
     if (!appSnap.exists()) return null;
     const raw = appSnap.data() as RawAppDoc;
-    const releases = await fetchReleasesAndAssetsForApp(appId);
+    const [releases, screenshots] = await Promise.all([
+      fetchReleasesAndAssetsForApp(appId),
+      fetchAppMediaScreenshots(appId, Array.isArray(raw.screenshots) ? raw.screenshots : []),
+    ]);
     return {
       app: {
         id: appSnap.id,
@@ -1159,6 +1277,7 @@ export async function fetchManagedAppDetail(appId: string) {
         packageName: raw.packageName,
         shortDescription: raw.shortDescription,
         fullDescription: raw.fullDescription,
+        iconUrl: raw.iconUrl || '',
         websiteUrl: raw.websiteUrl,
         privacyPolicyUrl: raw.privacyPolicyUrl,
         supportUrl: raw.supportUrl,
@@ -1177,6 +1296,7 @@ export async function fetchManagedAppDetail(appId: string) {
             syncError: '',
           }
         : null,
+      screenshots,
       releases,
     };
   } catch (error) {
@@ -1193,16 +1313,38 @@ export async function saveSyncedReleasesForExistingApp(params: {
 }) {
   const { appId, ownerUid, packageName, repository, releases } = params;
   const nonDraft = releases.filter((r) => !r.isDraft);
-  let latestRel = nonDraft.find((r) => !r.isPrerelease && r.apkAssets.length > 0);
-  if (!latestRel) latestRel = nonDraft.find((r) => r.apkAssets.length > 0);
 
   const [existingRelSnap, existingAssetSnap] = await Promise.all([
     getDocs(query(collection(db, 'apps', appId, 'releases'), limit(50))),
     getDocs(query(collection(db, 'apps', appId, 'assets'), limit(150))),
   ]);
 
-  const existingReleasesById = new Map(existingRelSnap.docs.map((d) => [d.id, d.data()]));
-  const existingAssetsById = new Map(existingAssetSnap.docs.map((d) => [d.id, d.data() as { apkFileSha256?: string }]));
+  const existingReleasesById = new Map(
+    existingRelSnap.docs.map((d) => [d.id, d.data() as { isEnabled?: boolean; isLatest?: boolean }])
+  );
+  const existingAssetsById = new Map(
+    existingAssetSnap.docs.map((d) => [d.id, d.data() as { apkFileSha256?: string }])
+  );
+
+  // Preserve developer's custom default release if it is still enabled & has APKs; else fall back to newest enabled
+  let latestRel = nonDraft.find((r) => {
+    const prev = existingReleasesById.get(sanitizeValidId(`rel_${r.githubReleaseId}`, 100));
+    return Boolean(prev?.isLatest && prev?.isEnabled !== false && r.apkAssets.length > 0);
+  });
+  if (!latestRel) {
+    latestRel = nonDraft.find((r) => {
+      const prev = existingReleasesById.get(sanitizeValidId(`rel_${r.githubReleaseId}`, 100));
+      const enabled = prev ? prev.isEnabled !== false : true;
+      return enabled && !r.isPrerelease && r.apkAssets.length > 0;
+    });
+  }
+  if (!latestRel) {
+    latestRel = nonDraft.find((r) => {
+      const prev = existingReleasesById.get(sanitizeValidId(`rel_${r.githubReleaseId}`, 100));
+      const enabled = prev ? prev.isEnabled !== false : true;
+      return enabled && r.apkAssets.length > 0;
+    });
+  }
 
   const seenReleaseIds = new Set<string>();
   let newReleases = 0;
@@ -1211,14 +1353,16 @@ export async function saveSyncedReleasesForExistingApp(params: {
   for (const rel of nonDraft) {
     const releaseId = sanitizeValidId(`rel_${rel.githubReleaseId}`, 100);
     seenReleaseIds.add(releaseId);
-    const isLatest = Boolean(latestRel && rel.githubReleaseId === latestRel.githubReleaseId);
+    const prevRel = existingReleasesById.get(releaseId);
+    const isEnabled = prevRel ? prevRel.isEnabled !== false : true;
+    const isLatest = Boolean(isEnabled && latestRel && rel.githubReleaseId === latestRel.githubReleaseId);
     const publishedDate = rel.publishedAt ? new Date(rel.publishedAt) : new Date();
     const publishedTs = Number.isNaN(publishedDate.getTime())
       ? Timestamp.now()
       : Timestamp.fromDate(publishedDate);
 
     const relRef = doc(db, 'apps', appId, 'releases', releaseId);
-    if (existingReleasesById.has(releaseId)) {
+    if (prevRel) {
       await updateDoc(relRef, {
         tagName: truncate(rel.tagName, 64) || 'v1.0.0',
         releaseName: truncate(rel.releaseName || rel.tagName, 150),
@@ -1228,6 +1372,7 @@ export async function saveSyncedReleasesForExistingApp(params: {
         isDraft: false,
         isDeletedUpstream: false,
         isLatest,
+        isEnabled,
         publishedAt: publishedTs,
         updatedAt: serverTimestamp(),
       });
@@ -1245,6 +1390,7 @@ export async function saveSyncedReleasesForExistingApp(params: {
         isDraft: false,
         isDeletedUpstream: false,
         isLatest,
+        isEnabled: true,
         publishedAt: publishedTs,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1255,7 +1401,6 @@ export async function saveSyncedReleasesForExistingApp(params: {
       const assetId = sanitizeValidId(`asset_${asset.githubAssetId}`, 100);
       const assetRef = doc(db, 'apps', appId, 'assets', assetId);
       const prev = existingAssetsById.get(assetId);
-      // Immutable historical apkFileSha256 protection
       const preservedSha256 =
         prev?.apkFileSha256 && prev.apkFileSha256.length > 0
           ? prev.apkFileSha256
@@ -1336,12 +1481,89 @@ export async function saveSyncedReleasesForExistingApp(params: {
   };
 }
 
+export async function setReleaseVisibility(appId: string, releaseId: string, isEnabled: boolean) {
+  try {
+    const releases = await fetchReleasesAndAssetsForApp(appId);
+    const target = releases.find((r) => r.id === releaseId);
+    if (!target) return;
+
+    await updateDoc(doc(db, 'apps', appId, 'releases', releaseId), {
+      isEnabled,
+      isLatest: isEnabled ? target.isLatest : false,
+      updatedAt: serverTimestamp(),
+    });
+
+    // If disabling current default, promote another enabled release with APKs
+    if (!isEnabled && target.isLatest) {
+      const replacement = releases.find(
+        (r) => r.id !== releaseId && r.isEnabled !== false && !r.isDeletedUpstream && r.assets.length > 0
+      );
+      if (replacement) {
+        await updateDoc(doc(db, 'apps', appId, 'releases', replacement.id), {
+          isLatest: true,
+          updatedAt: serverTimestamp(),
+        });
+        const primary = replacement.assets[0];
+        await updateDoc(doc(db, 'apps', appId), {
+          latestVersionName: truncate(primary?.versionName || replacement.tagName.replace(/^v/i, ''), 64),
+          latestVersionCode: Number(primary?.versionCode || 0),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(doc(db, 'apps', appId), {
+          latestVersionName: '',
+          latestVersionCode: 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (isEnabled && !releases.some((r) => r.isLatest && r.isEnabled !== false)) {
+      if (target.assets.length > 0 && !target.isDeletedUpstream) {
+        await setDefaultReleaseForApp(appId, releaseId);
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `apps/${appId}/releases/${releaseId}`);
+  }
+}
+
+export async function setDefaultReleaseForApp(appId: string, releaseId: string) {
+  try {
+    const releases = await fetchReleasesAndAssetsForApp(appId);
+    const target = releases.find((r) => r.id === releaseId);
+    if (!target) return;
+
+    for (const rel of releases) {
+      const shouldBeLatest = rel.id === releaseId;
+      if (rel.isLatest !== shouldBeLatest || (shouldBeLatest && rel.isEnabled === false)) {
+        await updateDoc(doc(db, 'apps', appId, 'releases', rel.id), {
+          isLatest: shouldBeLatest,
+          ...(shouldBeLatest ? { isEnabled: true } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    const primary = target.assets[0];
+    await updateDoc(doc(db, 'apps', appId), {
+      latestVersionName: truncate(primary?.versionName || target.tagName.replace(/^v/i, ''), 64),
+      latestVersionCode: Number(primary?.versionCode || 0),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `apps/${appId}/releases/${releaseId}`);
+  }
+}
+
 export async function updateAppListingSettings(
   appId: string,
   updates: {
+    ownerUid?: string;
     name: string;
+    packageName?: string;
     shortDescription: string;
     fullDescription: string;
+    iconUrl?: string;
+    screenshots?: Array<{ imageUrl: string; caption?: string }>;
     status: 'draft' | 'published';
   }
 ) {
@@ -1353,10 +1575,22 @@ export async function updateAppListingSettings(
       status: updates.status === 'published' ? 'published' : 'draft',
       updatedAt: serverTimestamp(),
     };
+    if (typeof updates.packageName === 'string') {
+      payload.packageName = truncate(updates.packageName, 150);
+    }
+    if (typeof updates.iconUrl === 'string') {
+      payload.iconUrl = sanitizeImageRef(updates.iconUrl, 24000);
+    }
+    if (Array.isArray(updates.screenshots)) {
+      payload.screenshots = sanitizeScreenshots(updates.screenshots);
+    }
     if (updates.status === 'published') {
       payload.publishedAt = serverTimestamp();
     }
     await updateDoc(doc(db, 'apps', appId), payload);
+    if (Array.isArray(updates.screenshots) && updates.ownerUid) {
+      await saveAppMediaScreenshots(appId, updates.ownerUid, updates.screenshots);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `apps/${appId}`);
   }
@@ -1770,6 +2004,7 @@ export async function adminSeedCatalog(): Promise<string> {
       isDraft: false,
       isDeletedUpstream: false,
       isLatest: true,
+      isEnabled: true,
       publishedAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),

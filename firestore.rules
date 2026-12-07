@@ -60,6 +60,15 @@ service cloud.firestore {
       );
     }
 
+    function isValidImageRef(val, maxLen) {
+      return val is string && val.size() <= maxLen && (
+        val == '' ||
+        val.matches('^https://.*') ||
+        val.matches('^http://.*') ||
+        val.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
     // Entity validation blueprints (Pillar 2)
     function isValidUser(data) {
       return data.keys().hasAll([
@@ -156,7 +165,7 @@ service cloud.firestore {
         isValidString(data.packageName, 0, 150) &&
         isValidString(data.shortDescription, 1, 220) &&
         isValidString(data.fullDescription, 0, 8000) &&
-        isValidString(data.iconUrl, 0, 500) &&
+        isValidImageRef(data.iconUrl, 24000) &&
         isValidString(data.websiteUrl, 0, 300) &&
         isValidString(data.privacyPolicyUrl, 0, 300) &&
         isValidString(data.supportUrl, 0, 300) &&
@@ -194,7 +203,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'appId', 'ownerUid', 'githubReleaseId', 'tagName', 'releaseName', 'releaseNotes',
-          'githubReleaseUrl', 'isPrerelease', 'isDraft', 'isDeletedUpstream', 'isLatest',
+          'githubReleaseUrl', 'isPrerelease', 'isDraft', 'isDeletedUpstream', 'isLatest', 'isEnabled',
           'publishedAt', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.appId) &&
@@ -208,7 +217,26 @@ service cloud.firestore {
         data.isDraft is bool &&
         data.isDeletedUpstream is bool &&
         data.isLatest is bool &&
+        (!('isEnabled' in data) || data.isEnabled is bool) &&
         data.publishedAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMedia(data) {
+      return data.keys().hasAll([
+          'appId', 'ownerUid', 'kind', 'imageUrl', 'caption', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'appId', 'ownerUid', 'kind', 'imageUrl', 'caption', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.appId) &&
+        isValidId(data.ownerUid) &&
+        data.kind in ['screenshot'] &&
+        data.imageUrl.size() >= 1 &&
+        isValidImageRef(data.imageUrl, 120000) &&
+        isValidString(data.caption, 0, 120) &&
+        data.sortOrder is number &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -486,7 +514,7 @@ service cloud.firestore {
               get(/databases/$(database)/documents/apps/$(appId)).data.ownerUid == request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'tagName', 'releaseName', 'releaseNotes', 'githubReleaseUrl',
-                'isPrerelease', 'isDraft', 'isDeletedUpstream', 'isLatest', 'publishedAt', 'updatedAt'
+                'isPrerelease', 'isDraft', 'isDeletedUpstream', 'isLatest', 'isEnabled', 'publishedAt', 'updatedAt'
               ])
             )
           );
@@ -541,6 +569,53 @@ service cloud.firestore {
             )
           );
         allow delete: if isAdmin() && isValidId(appId) && isValidId(assetId);
+      }
+
+      // 5c. App Media Subcollection (Master Gate: device-uploaded or URL screenshots)
+      match /media/{mediaId} {
+        allow get: if isValidId(appId) && isValidId(mediaId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+          (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerUid == request.auth.uid) ||
+          isAdmin()
+        );
+        allow list: if isValidId(appId) && (
+          get(/databases/$(database)/documents/apps/$(appId)).data.status == 'published' ||
+          (isSignedIn() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerUid == request.auth.uid) ||
+          isAdmin()
+        );
+        allow create: if isVerifiedEmail() &&
+          isValidId(appId) &&
+          isValidId(mediaId) &&
+          isValidMedia(incoming()) &&
+          incoming().appId == appId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              incoming().ownerUid == request.auth.uid &&
+              get(/databases/$(database)/documents/apps/$(appId)).data.ownerUid == request.auth.uid
+            )
+          );
+        allow update: if isVerifiedEmail() &&
+          isValidId(appId) &&
+          isValidId(mediaId) &&
+          isValidMedia(incoming()) &&
+          incoming().appId == existing().appId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/apps/$(appId)).data.ownerUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['imageUrl', 'caption', 'sortOrder', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(appId) && isValidId(mediaId) && (
+          isAdmin() ||
+          (isVerifiedEmail() && get(/databases/$(database)/documents/apps/$(appId)).data.ownerUid == request.auth.uid)
+        );
       }
     }
 

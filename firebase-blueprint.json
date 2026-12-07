@@ -94,7 +94,7 @@
         "packageName": { "type": "string", "maxLength": 150 },
         "shortDescription": { "type": "string", "minLength": 1, "maxLength": 220 },
         "fullDescription": { "type": "string", "maxLength": 8000 },
-        "iconUrl": { "type": "string", "maxLength": 500 },
+        "iconUrl": { "type": "string", "maxLength": 24000 },
         "websiteUrl": { "type": "string", "maxLength": 300 },
         "privacyPolicyUrl": { "type": "string", "maxLength": 300 },
         "supportUrl": { "type": "string", "maxLength": 300 },
@@ -184,6 +184,7 @@
         "isDraft": { "type": "boolean" },
         "isDeletedUpstream": { "type": "boolean" },
         "isLatest": { "type": "boolean" },
+        "isEnabled": { "type": "boolean" },
         "publishedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -204,6 +205,22 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AppMediaRecord": {
+      "title": "AppMediaRecord",
+      "description": "Device-uploaded or URL-linked app screenshots stored in a dedicated subcollection.",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["screenshot"], "maxLength": 24 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 120000 },
+        "caption": { "type": "string", "maxLength": 120 },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appId", "ownerUid", "kind", "imageUrl", "caption", "sortOrder", "createdAt", "updatedAt"]
     },
     "ApkAssetRecord": {
       "title": "ApkAssetRecord",
@@ -357,6 +374,10 @@
     "/apps/{appId}/assets/{assetId}": {
       "schema": { "$ref": "#/entities/ApkAssetRecord" },
       "description": "APK release asset metadata and historical SHA-256 checksums scoped under parent application."
+    },
+    "/apps/{appId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/AppMediaRecord" },
+      "description": "Uploaded screenshot media records scoped under parent application."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/ReportRecord" },

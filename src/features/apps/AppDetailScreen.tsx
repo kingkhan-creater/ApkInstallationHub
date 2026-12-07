@@ -228,8 +228,12 @@ export function AppDetailScreen() {
                     <span aria-hidden="true">·</span>
                   </>
                 )}
-                <span className="font-mono text-slate-700">{app.packageName}</span>
-                <span aria-hidden="true">·</span>
+                {app.packageName && (
+                  <>
+                    <span className="font-mono text-slate-700">{app.packageName}</span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
                 <span className="tabular-nums">{app.downloadCount.toLocaleString()} downloads</span>
               </div>
             </div>
@@ -405,10 +409,12 @@ export function AppDetailScreen() {
               </div>
             )}
             <dl className="mt-4 divide-y divide-slate-100 text-sm">
-              <div className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1">
-                <dt className="text-slate-500">Package Name</dt>
-                <dd className="font-mono text-slate-900">{activeAsset?.packageName || app.packageName}</dd>
-              </div>
+              {(activeAsset?.packageName || app.packageName) && (
+                <div className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1">
+                  <dt className="text-slate-500">Package Name</dt>
+                  <dd className="font-mono text-slate-900">{activeAsset?.packageName || app.packageName}</dd>
+                </div>
+              )}
               <div className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1">
                 <dt className="text-slate-500">Version</dt>
                 <dd className="font-mono text-slate-900 tabular-nums">{displayVersion || '—'}</dd>
