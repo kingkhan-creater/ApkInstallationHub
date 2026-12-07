@@ -5,8 +5,11 @@ import {
   Database,
   Flag,
   FolderKanban,
+  Globe,
   LayoutDashboard,
   Package,
+  PackagePlus,
+  Search,
   Settings,
   Star,
   Trash2,
@@ -15,13 +18,21 @@ import {
 import {
   adminCreateCategory,
   adminDeleteCategory,
+  adminImportFDroidApp,
   adminModerateAppDoc,
   adminSavePlatformSettings,
   adminSeedCatalog,
   adminToggleDeveloperFlag,
   fetchAdminDashboardData,
+  sanitizeValidId,
 } from '../../lib/firestoreStore.ts';
-import { formatDate, type Category } from '../../types/apkhub.ts';
+import {
+  formatDate,
+  type Category,
+  type FDroidPackageDetail,
+  type FDroidSearchItem,
+} from '../../types/apkhub.ts';
+import { AppIcon } from '../../components/AppVisuals.tsx';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { SeoHead } from '../../components/SeoHead.tsx';
 import { ErrorState, ForbiddenState, LoadingState, UnauthorizedState } from '../../components/StateViews.tsx';
@@ -58,17 +69,19 @@ export function AdminDashboardScreen() {
   const { user, loading: authLoading } = useAuth();
   const location = useLocation();
 
-  const section = location.pathname.includes('/developers')
-    ? 'developers'
-    : location.pathname.includes('/categories')
-      ? 'categories'
-      : location.pathname.includes('/featured')
-        ? 'featured'
-        : location.pathname.includes('/audit-logs')
-          ? 'audit-logs'
-          : location.pathname.includes('/settings')
-            ? 'settings'
-            : 'overview';
+  const section = location.pathname.includes('/fdroid')
+    ? 'fdroid'
+    : location.pathname.includes('/developers')
+      ? 'developers'
+      : location.pathname.includes('/categories')
+        ? 'categories'
+        : location.pathname.includes('/featured')
+          ? 'featured'
+          : location.pathname.includes('/audit-logs')
+            ? 'audit-logs'
+            : location.pathname.includes('/settings')
+              ? 'settings'
+              : 'overview';
 
   const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
   const [developers, setDevelopers] = useState<AdminDeveloperRow[]>([]);
@@ -87,6 +100,12 @@ export function AdminDashboardScreen() {
   const [seeding, setSeeding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const [fdroidQuery, setFdroidQuery] = useState('');
+  const [fdroidResults, setFdroidResults] = useState<FDroidSearchItem[]>([]);
+  const [fdroidLoading, setFdroidLoading] = useState(false);
+  const [importingPkg, setImportingPkg] = useState<string | null>(null);
+  const [packProgress, setPackProgress] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (!user || !user.firebaseSignedIn || user.role !== 'admin') return;
@@ -182,6 +201,83 @@ export function AdminDashboardScreen() {
     }
   };
 
+  const loadFDroidResults = useCallback(async (searchTerm: string) => {
+    setFdroidLoading(true);
+    try {
+      const endpoint = searchTerm.trim()
+        ? `/api/fdroid/search?q=${encodeURIComponent(searchTerm.trim())}`
+        : '/api/fdroid/featured';
+      const res = await fetch(endpoint);
+      const json = (await res.json()) as { apps?: FDroidSearchItem[]; error?: string };
+      if (!res.ok) throw new Error(json.error || 'Failed to fetch F-Droid catalog.');
+      setFdroidResults(json.apps || []);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Unable to search F-Droid catalog.');
+    } finally {
+      setFdroidLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section === 'fdroid' && fdroidResults.length === 0 && !fdroidLoading) {
+      void loadFDroidResults('');
+    }
+  }, [section, fdroidResults.length, fdroidLoading, loadFDroidResults]);
+
+  const handleImportFDroidPackage = async (packageName: string) => {
+    setImportingPkg(packageName);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`/api/fdroid/package/${encodeURIComponent(packageName)}?verifySha=1`);
+      const json = (await res.json()) as { package?: FDroidPackageDetail; error?: string };
+      if (!res.ok || !json.package) {
+        throw new Error(json.error || `Failed to load ${packageName} metadata.`);
+      }
+      const saved = await adminImportFDroidApp(json.package);
+      setStatusMessage(
+        `${saved.updated ? 'Updated' : 'Imported'} ${json.package.name} (${packageName}) into APKHub directory.`
+      );
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : `Failed to import ${packageName}.`);
+    } finally {
+      setImportingPkg(null);
+    }
+  };
+
+  const handleImportPopularPack = async () => {
+    setFdroidLoading(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/fdroid/featured');
+      const json = (await res.json()) as { apps?: FDroidSearchItem[]; error?: string };
+      if (!res.ok || !json.apps) throw new Error(json.error || 'Unable to load popular F-Droid pack.');
+      const targets = json.apps;
+      let importedCount = 0;
+      for (let i = 0; i < targets.length; i += 1) {
+        const item = targets[i];
+        setPackProgress(`Importing ${i + 1} / ${targets.length}: ${item.name}...`);
+        try {
+          const pkgRes = await fetch(`/api/fdroid/package/${encodeURIComponent(item.packageName)}?verifySha=1`);
+          const pkgJson = (await pkgRes.json()) as { package?: FDroidPackageDetail };
+          if (pkgRes.ok && pkgJson.package && pkgJson.package.releases.length > 0) {
+            await adminImportFDroidApp(pkgJson.package);
+            importedCount += 1;
+          }
+        } catch {
+          // Continue remaining pack items
+        }
+      }
+      setStatusMessage(`Imported ${importedCount} popular open-source apps from F-Droid into Firestore.`);
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to import open-source pack.');
+    } finally {
+      setPackProgress(null);
+      setFdroidLoading(false);
+    }
+  };
+
   if (authLoading || (user?.firebaseSignedIn && user.role === 'admin' && loading)) {
     return <LoadingState message="Loading admin console..." />;
   }
@@ -193,6 +289,7 @@ export function AdminDashboardScreen() {
 
   const adminNav = [
     { to: '/admin', label: 'Overview', id: 'overview', icon: LayoutDashboard },
+    { to: '/admin/fdroid', label: 'F-Droid Import', id: 'fdroid', icon: Globe },
     { to: '/admin/apps', label: 'Apps', id: 'apps', icon: Package },
     { to: '/admin/reports', label: 'Reports', id: 'reports', icon: Flag },
     { to: '/admin/developers', label: 'Developers', id: 'developers', icon: Users },
@@ -449,6 +546,121 @@ export function AdminDashboardScreen() {
                 )}
               </div>
             </section>
+          )}
+
+          {section === 'fdroid' && (
+            <div className="space-y-6">
+              <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h1 className="font-display font-bold text-xl text-slate-900">
+                      F-Droid Open-Source Importer
+                    </h1>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Search F-Droid and import legal open-source Android apps into your APKHub Firestore catalog.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(packProgress) || Boolean(importingPkg)}
+                    onClick={handleImportPopularPack}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 inline-flex items-center gap-2 self-start sm:self-auto disabled:opacity-50"
+                  >
+                    <PackagePlus className="w-4 h-4" />
+                    {packProgress || 'Import Top Open-Source Pack (7 Apps)'}
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void loadFDroidResults(fdroidQuery);
+                  }}
+                  className="flex flex-col sm:flex-row gap-3"
+                >
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={fdroidQuery}
+                      onChange={(e) => setFdroidQuery(e.target.value)}
+                      placeholder="Search F-Droid apps (e.g. calculator, music, gallery, browser)..."
+                      className="w-full h-10 pl-10 pr-3 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={fdroidLoading}
+                    className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {fdroidLoading ? 'Searching...' : 'Search F-Droid'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={fdroidLoading}
+                    onClick={() => {
+                      setFdroidQuery('');
+                      void loadFDroidResults('');
+                    }}
+                    className="h-10 px-4 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Popular Picks
+                  </button>
+                </form>
+              </section>
+
+              <section className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100">
+                {fdroidLoading && fdroidResults.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-slate-500">Loading F-Droid open-source apps...</div>
+                ) : fdroidResults.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-slate-500">No F-Droid packages matched your search.</div>
+                ) : (
+                  fdroidResults.map((item) => {
+                    const expectedId = sanitizeValidId(`fdroid_${item.packageName}`, 100);
+                    const existing = apps.find((a) => a.id === expectedId);
+                    const busy = importingPkg === item.packageName;
+                    return (
+                      <div key={item.packageName} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex items-start gap-3.5 min-w-0">
+                          <AppIcon name={item.name} iconUrl={item.iconUrl} size="sm" />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-sm text-slate-900">{item.name}</span>
+                              {existing && (
+                                <Link
+                                  to={`/apps/${existing.slug}`}
+                                  className="text-[11px] font-medium text-emerald-700 hover:underline"
+                                >
+                                  In Directory · View
+                                </Link>
+                              )}
+                            </div>
+                            <div className="text-xs font-mono text-slate-500 truncate">{item.packageName}</div>
+                            <p className="text-xs text-slate-600 mt-1 line-clamp-1">{item.summary}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Link
+                            to={`/apps/fdroid/${encodeURIComponent(item.packageName)}`}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Preview
+                          </Link>
+                          <button
+                            type="button"
+                            disabled={busy || Boolean(packProgress)}
+                            onClick={() => void handleImportFDroidPackage(item.packageName)}
+                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            {busy ? 'Importing...' : existing ? 'Re-sync' : 'Import to APKHub'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </section>
+            </div>
           )}
 
           {section === 'settings' && (

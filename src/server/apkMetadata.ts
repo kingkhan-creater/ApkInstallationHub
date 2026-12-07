@@ -11,6 +11,11 @@ const ALLOWED_GITHUB_HOSTS = new Set([
   'github-releases.githubusercontent.com',
 ]);
 
+const ALLOWED_FDROID_HOSTS = new Set([
+  'f-droid.org',
+  'ftp.fau.de',
+]);
+
 const IGNORED_EXTENSIONS = [
   '.aab',
   '.zip',
@@ -79,6 +84,23 @@ export function parseVersionInfo(tagName: string, fileName?: string): { versionN
   return { versionName: cleanedTag || '1.0.0', versionCode: 1 };
 }
 
+export function parseHumanSizeBytes(rawSize: string): number {
+  const m = String(rawSize || '')
+    .trim()
+    .match(/([0-9]+(?:\.[0-9]+)?)\s*(KiB|MiB|GiB|KB|MB|GB|B)/i);
+  if (!m) return 0;
+  const val = parseFloat(m[1]);
+  if (!Number.isFinite(val) || val < 0) return 0;
+  const unit = m[2].toLowerCase();
+  if (unit === 'gib') return Math.round(val * 1024 * 1024 * 1024);
+  if (unit === 'gb') return Math.round(val * 1000 * 1000 * 1000);
+  if (unit === 'mib') return Math.round(val * 1024 * 1024);
+  if (unit === 'mb') return Math.round(val * 1000 * 1000);
+  if (unit === 'kib') return Math.round(val * 1024);
+  if (unit === 'kb') return Math.round(val * 1000);
+  return Math.round(val);
+}
+
 export function isTrustedGitHubDownloadUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -87,6 +109,20 @@ export function isTrustedGitHubDownloadUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isTrustedFDroidDownloadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    return ALLOWED_FDROID_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function isTrustedApkDownloadUrl(rawUrl: string): boolean {
+  return isTrustedGitHubDownloadUrl(rawUrl) || isTrustedFDroidDownloadUrl(rawUrl);
 }
 
 export function extractSha256FromGitHubDigest(digest?: string | null): string {
@@ -101,15 +137,16 @@ export function extractSha256FromGitHubDigest(digest?: string | null): string {
 }
 
 /**
- * Streams remote GitHub APK bytes in memory to compute the exact SHA-256
- * checksum without persisting any APK binary to server storage.
+ * Streams remote GitHub or F-Droid APK bytes in memory to compute the exact
+ * SHA-256 checksum without persisting any APK binary to server storage.
  */
 export async function computeRemoteApkSha256(
   downloadUrl: string,
   sizeBytes: number,
-  githubToken?: string
+  githubToken?: string,
+  timeoutMs = 25000
 ): Promise<string> {
-  if (!isTrustedGitHubDownloadUrl(downloadUrl)) {
+  if (!isTrustedApkDownloadUrl(downloadUrl)) {
     return '';
   }
   // Cap streaming checksum calculation at 180MB to avoid exhausting serverless memory/timeout
@@ -117,13 +154,13 @@ export async function computeRemoteApkSha256(
     return '';
   }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers: Record<string, string> = {
       'User-Agent': 'APKHub-Verifier/1.0',
       Accept: 'application/octet-stream',
     };
-    if (githubToken) {
+    if (githubToken && isTrustedGitHubDownloadUrl(downloadUrl)) {
       headers.Authorization = `Bearer ${githubToken}`;
     }
     const response = await fetch(downloadUrl, {
@@ -134,8 +171,8 @@ export async function computeRemoteApkSha256(
     if (!response.ok || !response.body) {
       return '';
     }
-    // Verify final redirected URL is also on an allowed GitHub host
-    if (response.url && !isTrustedGitHubDownloadUrl(response.url)) {
+    // Verify final redirected URL is also on an allowed host
+    if (response.url && !isTrustedApkDownloadUrl(response.url)) {
       return '';
     }
 

@@ -51,8 +51,46 @@ export interface AppCardItem {
   } | null;
   verification: VerificationSummary;
   showRepoPublicly?: boolean;
+  sourceType?: 'github' | 'fdroid' | string;
   featured: { label: string; position: number } | null;
   tags: Array<{ name: string; slug: string }>;
+}
+
+export interface FDroidSearchItem {
+  packageName: string;
+  name: string;
+  summary: string;
+  iconUrl: string;
+  fdroidUrl: string;
+}
+
+export interface FDroidReleaseAsset {
+  versionName: string;
+  versionCode: number;
+  publishedAt: string;
+  fileName: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  apkFileSha256: string;
+  architectures: string[];
+  minSdk: number;
+  whatsNew: string;
+}
+
+export interface FDroidPackageDetail {
+  packageName: string;
+  name: string;
+  summary: string;
+  description: string;
+  iconUrl: string;
+  fdroidUrl: string;
+  authorName: string;
+  licenseName: string;
+  websiteUrl: string;
+  sourceCodeUrl: string;
+  screenshots: string[];
+  suggestedVersionCode: number;
+  releases: FDroidReleaseAsset[];
 }
 
 export interface ApkAssetItem {

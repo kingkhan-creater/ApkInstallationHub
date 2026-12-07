@@ -110,6 +110,12 @@ export function HomeScreen() {
                   <ArrowRight className="w-4 h-4" />
                 </Link>
                 <Link
+                  to="/explore?source=fdroid"
+                  className="px-5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-emerald-900 text-sm font-semibold hover:bg-emerald-100/70 transition-colors whitespace-nowrap"
+                >
+                  Open Source (F-Droid)
+                </Link>
+                <Link
                   to="/dashboard/apps/new"
                   className="px-5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
                 >

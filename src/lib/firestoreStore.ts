@@ -23,6 +23,7 @@ import type {
   AuthUser,
   Category,
   DeveloperProfileData,
+  FDroidPackageDetail,
   ReleaseItem,
 } from '../types/apkhub.ts';
 
@@ -238,6 +239,7 @@ interface RawAppDoc {
   repositoryVerified: boolean;
   platformReviewed: boolean;
   showRepoPublicly?: boolean;
+  sourceType?: string;
   repoId: number;
   repoFullName: string;
   repoHtmlUrl: string;
@@ -287,6 +289,7 @@ function mapRawAppToCard(id: string, data: RawAppDoc): AppCardItem {
       platformReviewed: Boolean(data.platformReviewed),
     },
     showRepoPublicly: data.showRepoPublicly !== false,
+    sourceType: data.sourceType || 'github',
     featured: data.featuredLabel
       ? { label: data.featuredLabel, position: Number(data.featuredPosition || 0) }
       : null,
@@ -2153,4 +2156,291 @@ export async function adminSeedCatalog(): Promise<string> {
 
   await writeAuditLog('catalog.seed', 'platform', 'catalog', 'Seeded default categories and 3 demo apps');
   return 'Seeded 6 categories and 3 demo showcase listings into Firestore.';
+}
+
+export function inferFDroidCategorySlug(detail: FDroidPackageDetail): string {
+  const hay = `${detail.packageName} ${detail.name} ${detail.summary} ${detail.description}`.toLowerCase();
+  if (/(browser|privacy|security|vault|password|pgp|otp|2fa|firewall|tor|vpn)/.test(hay)) {
+    return 'security-privacy';
+  }
+  if (/(video|audio|music|podcast|youtube|gallery|photo|media|player|stream|radio)/.test(hay)) {
+    return 'media';
+  }
+  if (/(git|terminal|ssh|debug|code|editor|ide|adb)/.test(hay)) {
+    return 'developer-tools';
+  }
+  if (/(note|markdown|calendar|todo|task|office|reader|document)/.test(hay)) {
+    return 'productivity';
+  }
+  if (/(game|chess|puzzle|arcade|sudoku)/.test(hay)) {
+    return 'open-source-games';
+  }
+  return 'utilities';
+}
+
+export async function adminImportFDroidApp(
+  detail: FDroidPackageDetail,
+  categorySlugOverride?: string
+): Promise<{ id: string; slug: string; updated: boolean }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isAdminEmail(auth.currentUser?.email)) {
+    throw new Error('Only administrators can import F-Droid apps into the APKHub directory.');
+  }
+
+  const devRef = doc(db, 'developers', uid);
+  let devSnap = await getDoc(devRef);
+  if (!devSnap.exists()) {
+    await setDoc(devRef, {
+      uid,
+      username: 'apkhub-official',
+      displayName: truncate(auth.currentUser?.displayName || 'APKHub Admin', 100),
+      bio: 'Curated open-source Android software maintainer on APKHub.',
+      websiteUrl: 'https://f-droid.org',
+      avatarUrl: truncate(auth.currentUser?.photoURL || '', 500),
+      githubConnected: false,
+      githubLogin: '',
+      githubProfileUrl: '',
+      isVerified: true,
+      isFeatured: false,
+      showOnHome: false,
+      isSuspended: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    devSnap = await getDoc(devRef);
+  }
+
+  const devData = devSnap.data() as {
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+  };
+
+  const targetCatSlug = categorySlugOverride || inferFDroidCategorySlug(detail);
+  const matchedCat =
+    DEFAULT_CATEGORIES.find((c) => c.slug === targetCatSlug) || DEFAULT_CATEGORIES[2];
+
+  const appId = sanitizeValidId(`fdroid_${detail.packageName}`, 100);
+  const pkgTail = detail.packageName.split('.').filter(Boolean).pop() || 'app';
+  const slug = `${slugify(detail.name || detail.packageName, 70)}-${slugify(pkgTail, 24)}`;
+
+  const ghMatch = detail.sourceCodeUrl.match(/github\.com\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)/i);
+  const repoOwner = ghMatch ? truncate(ghMatch[1], 100) : 'fdroid';
+  const repoName = ghMatch ? truncate(ghMatch[2].replace(/\.git$/i, ''), 100) : truncate(detail.packageName, 100);
+  const repoFullName = ghMatch ? truncate(`${repoOwner}/${repoName}`, 200) : truncate(`fdroid/${detail.packageName}`, 200);
+  const repoHtmlUrl = truncate(detail.sourceCodeUrl || detail.fdroidUrl, 300);
+
+  const releasesToSave = detail.releases.slice(0, 5);
+  const latestRel =
+    releasesToSave.find((r) => r.versionCode === detail.suggestedVersionCode) || releasesToSave[0];
+
+  const cleanIconUrl = sanitizeImageRef(detail.iconUrl, 24000);
+  const sanitizedShots = sanitizeScreenshots(
+    detail.screenshots.map((imageUrl, idx) => ({ imageUrl, caption: `Screenshot ${idx + 1}` }))
+  );
+  const tags = sanitizeTags([
+    'Open Source',
+    'F-Droid',
+    detail.licenseName.split(/\s+/)[0] || '',
+    matchedCat.name,
+  ]);
+
+  const fullDescParts = [
+    detail.description || detail.summary,
+    detail.licenseName ? `License: ${detail.licenseName}` : '',
+    detail.authorName ? `Upstream Author: ${detail.authorName}` : '',
+    `F-Droid Listing: ${detail.fdroidUrl}`,
+  ].filter(Boolean);
+
+  const appRef = doc(db, 'apps', appId);
+  const existingAppSnap = await getDoc(appRef);
+  const isUpdate = existingAppSnap.exists();
+
+  if (isUpdate) {
+    await updateDoc(appRef, {
+      categorySlug: matchedCat.slug,
+      categoryName: matchedCat.name,
+      name: truncate(detail.name, 100) || detail.packageName,
+      packageName: truncate(detail.packageName, 150),
+      shortDescription: truncate(detail.summary, 220) || 'Open-source Android app from F-Droid',
+      fullDescription: truncate(fullDescParts.join('\n\n'), 8000),
+      iconUrl: cleanIconUrl,
+      websiteUrl: truncate(detail.websiteUrl || detail.fdroidUrl, 300),
+      sourceType: 'fdroid',
+      githubConnected: false,
+      repositoryVerified: true,
+      platformReviewed: true,
+      showRepoPublicly: true,
+      repoFullName,
+      repoHtmlUrl,
+      repoOwner,
+      repoName,
+      latestVersionName: truncate(latestRel?.versionName || '', 64),
+      latestVersionCode: Number(latestRel?.versionCode || 0),
+      tags,
+      screenshots: sanitizedShots,
+      lastSyncedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(appRef, {
+      ownerUid: uid,
+      developerUsername: truncate(devData.username, 64) || 'apkhub-official',
+      developerDisplayName: truncate(detail.authorName || devData.displayName, 100) || 'F-Droid Open Source',
+      developerAvatarUrl: truncate(devData.avatarUrl || '', 500),
+      developerIsVerified: true,
+      categorySlug: matchedCat.slug,
+      categoryName: matchedCat.name,
+      slug,
+      name: truncate(detail.name, 100) || detail.packageName,
+      packageName: truncate(detail.packageName, 150),
+      shortDescription: truncate(detail.summary, 220) || 'Open-source Android app from F-Droid',
+      fullDescription: truncate(fullDescParts.join('\n\n'), 8000),
+      iconUrl: cleanIconUrl,
+      websiteUrl: truncate(detail.websiteUrl || detail.fdroidUrl, 300),
+      privacyPolicyUrl: '',
+      supportUrl: truncate(detail.fdroidUrl, 300),
+      status: 'published',
+      isDemo: false,
+      featuredLabel: '',
+      featuredPosition: 0,
+      githubConnected: false,
+      repositoryVerified: true,
+      platformReviewed: true,
+      showRepoPublicly: true,
+      sourceType: 'fdroid',
+      repoId: 0,
+      repoFullName,
+      repoHtmlUrl,
+      repoOwner,
+      repoName,
+      repoDefaultBranch: 'main',
+      repoStargazersCount: 0,
+      latestVersionName: truncate(latestRel?.versionName || '', 64),
+      latestVersionCode: Number(latestRel?.versionCode || 0),
+      downloadCount: 0,
+      tags,
+      screenshots: sanitizedShots,
+      lastSyncedAt: serverTimestamp(),
+      publishedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (detail.screenshots.length > 0) {
+    await saveAppMediaScreenshots(
+      appId,
+      uid,
+      detail.screenshots.slice(0, 6).map((imageUrl, idx) => ({
+        imageUrl,
+        caption: `Screen ${idx + 1}`,
+      }))
+    );
+  }
+
+  const effectiveOwnerUid = isUpdate
+    ? ((existingAppSnap.data() as { ownerUid?: string }).ownerUid || uid)
+    : uid;
+
+  for (const rel of releasesToSave) {
+    const releaseId = sanitizeValidId(`rel_${rel.versionCode}`, 100);
+    const assetId = sanitizeValidId(`asset_${rel.versionCode}`, 100);
+    const isLatest = Boolean(latestRel && rel.versionCode === latestRel.versionCode);
+    const publishedDate = rel.publishedAt ? new Date(rel.publishedAt) : new Date();
+    const publishedTs = Number.isNaN(publishedDate.getTime())
+      ? Timestamp.now()
+      : Timestamp.fromDate(publishedDate);
+
+    const relRef = doc(db, 'apps', appId, 'releases', releaseId);
+    const existingRel = await getDoc(relRef);
+    if (existingRel.exists()) {
+      await updateDoc(relRef, {
+        tagName: truncate(`v${rel.versionName}`, 64),
+        releaseName: truncate(`Version ${rel.versionName}`, 150),
+        releaseNotes: truncate(rel.whatsNew || `Official F-Droid build (${detail.licenseName}).`, 15000),
+        githubReleaseUrl: truncate(detail.fdroidUrl, 400),
+        isLatest,
+        isEnabled: true,
+        publishedAt: publishedTs,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(relRef, {
+        appId,
+        ownerUid: effectiveOwnerUid,
+        githubReleaseId: Number(rel.versionCode || 1),
+        tagName: truncate(`v${rel.versionName}`, 64),
+        releaseName: truncate(`Version ${rel.versionName}`, 150),
+        releaseNotes: truncate(rel.whatsNew || `Official F-Droid build (${detail.licenseName}).`, 15000),
+        githubReleaseUrl: truncate(detail.fdroidUrl, 400),
+        isPrerelease: false,
+        isDraft: false,
+        isDeletedUpstream: false,
+        isLatest,
+        isEnabled: true,
+        publishedAt: publishedTs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const assetRef = doc(db, 'apps', appId, 'assets', assetId);
+    const existingAsset = await getDoc(assetRef);
+    const primaryArch =
+      rel.architectures.length > 1 || rel.architectures[0] === 'universal'
+        ? 'universal'
+        : rel.architectures[0] || 'universal';
+
+    if (existingAsset.exists()) {
+      const prevSha = (existingAsset.data() as { apkFileSha256?: string }).apkFileSha256 || '';
+      await updateDoc(assetRef, {
+        fileName: truncate(rel.fileName, 200),
+        downloadUrl: truncate(rel.downloadUrl, 600),
+        sizeBytes: Math.max(0, Number(rel.sizeBytes || 0)),
+        apkFileSha256: prevSha || truncate(rel.apkFileSha256, 64),
+        packageName: truncate(detail.packageName, 150),
+        versionName: truncate(rel.versionName, 64),
+        versionCode: Number(rel.versionCode || 1),
+        minSdk: Number(rel.minSdk || 24),
+        targetSdk: 35,
+        architecture: truncate(primaryArch, 32),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(assetRef, {
+        appId,
+        releaseId,
+        ownerUid: effectiveOwnerUid,
+        githubAssetId: Number(rel.versionCode || 1),
+        fileName: truncate(rel.fileName, 200),
+        downloadUrl: truncate(rel.downloadUrl, 600),
+        sizeBytes: Math.max(0, Number(rel.sizeBytes || 0)),
+        apkFileSha256: truncate(rel.apkFileSha256, 64),
+        signingCertificateSha256: '',
+        signingIdentityChanged: false,
+        packageName: truncate(detail.packageName, 150),
+        versionName: truncate(rel.versionName, 64),
+        versionCode: Number(rel.versionCode || 1),
+        minSdk: Number(rel.minSdk || 24),
+        targetSdk: 35,
+        architecture: truncate(primaryArch, 32),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  await writeAuditLog(
+    'fdroid.import',
+    'app',
+    appId,
+    `${isUpdate ? 'Updated' : 'Imported'} F-Droid package ${detail.packageName}`
+  );
+
+  return {
+    id: appId,
+    slug: isUpdate ? ((existingAppSnap.data() as { slug?: string }).slug || slug) : slug,
+    updated: isUpdate,
+  };
 }

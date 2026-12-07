@@ -149,7 +149,7 @@ service cloud.firestore {
           'categorySlug', 'categoryName', 'slug', 'name', 'packageName',
           'shortDescription', 'fullDescription', 'iconUrl', 'websiteUrl', 'privacyPolicyUrl', 'supportUrl',
           'status', 'isDemo', 'featuredLabel', 'featuredPosition',
-          'githubConnected', 'repositoryVerified', 'platformReviewed', 'showRepoPublicly',
+          'githubConnected', 'repositoryVerified', 'platformReviewed', 'showRepoPublicly', 'sourceType',
           'repoId', 'repoFullName', 'repoHtmlUrl', 'repoOwner', 'repoName', 'repoDefaultBranch', 'repoStargazersCount',
           'latestVersionName', 'latestVersionCode', 'downloadCount',
           'tags', 'screenshots', 'lastSyncedAt', 'publishedAt', 'createdAt', 'updatedAt'
@@ -178,6 +178,7 @@ service cloud.firestore {
         data.repositoryVerified is bool &&
         data.platformReviewed is bool &&
         (!('showRepoPublicly' in data) || data.showRepoPublicly is bool) &&
+        (!('sourceType' in data) || data.sourceType in ['github', 'fdroid']) &&
         data.repoId is number &&
         isValidString(data.repoFullName, 0, 200) &&
         isValidString(data.repoHtmlUrl, 0, 300) &&
@@ -461,7 +462,7 @@ service cloud.firestore {
             incoming().status in ['draft', 'pending_review', 'published'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'categorySlug', 'categoryName', 'name', 'packageName', 'shortDescription', 'fullDescription',
-              'iconUrl', 'websiteUrl', 'privacyPolicyUrl', 'supportUrl', 'status', 'showRepoPublicly',
+              'iconUrl', 'websiteUrl', 'privacyPolicyUrl', 'supportUrl', 'status', 'showRepoPublicly', 'sourceType',
               'githubConnected', 'repositoryVerified',
               'repoId', 'repoFullName', 'repoHtmlUrl', 'repoOwner', 'repoName', 'repoDefaultBranch', 'repoStargazersCount',
               'latestVersionName', 'latestVersionCode', 'tags', 'screenshots',

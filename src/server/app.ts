@@ -2,6 +2,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import { authRoutes, handleGitHubOAuthCallback } from './routes/authRoutes.ts';
 import { githubRoutes } from './routes/githubRoutes.ts';
+import { fdroidRoutes } from './routes/fdroidRoutes.ts';
 import { webhookRoutes } from './routes/webhookRoutes.ts';
 import { createRateLimiter } from './rateLimit.ts';
 
@@ -54,9 +55,10 @@ export function createApp() {
   // GitHub OAuth Popup / Redirect Callbacks
   app.get(['/auth/github/callback', '/auth/github/callback/'], handleGitHubOAuthCallback);
 
-  // Stateless API Routes (auth + GitHub API proxy + webhooks)
+  // Stateless API Routes (auth + GitHub API proxy + F-Droid catalog proxy + webhooks)
   app.use('/api/auth', authRoutes);
   app.use('/api/github', githubRoutes);
+  app.use('/api/fdroid', fdroidRoutes);
 
   // SEO: robots.txt and sitemap.xml
   app.get('/robots.txt', (_req, res) => {

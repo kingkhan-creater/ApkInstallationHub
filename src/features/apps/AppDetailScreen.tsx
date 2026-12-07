@@ -261,9 +261,11 @@ export function AppDetailScreen() {
               </div>
             )}
             <span className="text-xs text-slate-500 text-center lg:text-right">
-              {app.showRepoPublicly === false
-                ? 'Developer-signed APK · Play Protect stays enabled'
-                : 'Direct from GitHub Release · Play Protect stays enabled'}
+              {app.sourceType === 'fdroid'
+                ? 'Official F-Droid signed build · Play Protect stays enabled'
+                : app.showRepoPublicly === false
+                  ? 'Developer-signed APK · Play Protect stays enabled'
+                  : 'Direct from GitHub Release · Play Protect stays enabled'}
             </span>
           </div>
         </div>
@@ -293,13 +295,15 @@ export function AppDetailScreen() {
             <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs font-medium text-emerald-700">
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>
-                {app.verification.platformReviewed
-                  ? 'Platform Reviewed'
-                  : app.showRepoPublicly === false
-                    ? 'Publisher Verified'
-                    : app.verification.repositoryVerified
-                      ? 'Repository Verified'
-                      : 'GitHub Connected'}
+                {app.sourceType === 'fdroid'
+                  ? 'F-Droid Open Source'
+                  : app.verification.platformReviewed
+                    ? 'Platform Reviewed'
+                    : app.showRepoPublicly === false
+                      ? 'Publisher Verified'
+                      : app.verification.repositoryVerified
+                        ? 'Repository Verified'
+                        : 'GitHub Connected'}
               </span>
             </div>
           </div>
@@ -537,16 +541,28 @@ export function AppDetailScreen() {
             <ul className="space-y-2.5 text-xs">
               <li className="flex items-center justify-between">
                 <span className="text-slate-600">
-                  {app.showRepoPublicly === false ? 'Publisher Ownership' : 'GitHub Connected'}
+                  {app.sourceType === 'fdroid'
+                    ? 'F-Droid Open Source'
+                    : app.showRepoPublicly === false
+                      ? 'Publisher Ownership'
+                      : 'GitHub Connected'}
                 </span>
-                <span className={`inline-flex items-center gap-1 font-medium ${app.verification.githubConnected ? 'text-emerald-700' : 'text-slate-400'}`}>
+                <span
+                  className={`inline-flex items-center gap-1 font-medium ${
+                    app.sourceType === 'fdroid' || app.verification.githubConnected
+                      ? 'text-emerald-700'
+                      : 'text-slate-400'
+                  }`}
+                >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  {app.verification.githubConnected ? 'Verified' : 'Pending'}
+                  {app.sourceType === 'fdroid' || app.verification.githubConnected ? 'Verified' : 'Pending'}
                 </span>
               </li>
               {app.showRepoPublicly !== false && (
                 <li className="flex items-center justify-between">
-                  <span className="text-slate-600">Repository Verified</span>
+                  <span className="text-slate-600">
+                    {app.sourceType === 'fdroid' ? 'Upstream Source' : 'Repository Verified'}
+                  </span>
                   <span className={`inline-flex items-center gap-1 font-medium ${app.verification.repositoryVerified ? 'text-emerald-700' : 'text-slate-400'}`}>
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {app.verification.repositoryVerified ? 'Verified' : 'Unverified'}
@@ -562,9 +578,11 @@ export function AppDetailScreen() {
               </li>
             </ul>
             <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100 leading-relaxed">
-              {app.showRepoPublicly === false
-                ? 'Original developer-signed APK. APKHub does not re-sign binaries or replace Google Play Protect.'
-                : "APKs come straight from the developer's GitHub Release. APKHub does not re-sign binaries or replace Google Play Protect."}
+              {app.sourceType === 'fdroid'
+                ? 'Reproducible open-source build signed by F-Droid. APKHub does not re-sign binaries or replace Google Play Protect.'
+                : app.showRepoPublicly === false
+                  ? 'Original developer-signed APK. APKHub does not re-sign binaries or replace Google Play Protect.'
+                  : "APKs come straight from the developer's GitHub Release. APKHub does not re-sign binaries or replace Google Play Protect."}
             </p>
           </div>
 
@@ -612,7 +630,9 @@ export function AppDetailScreen() {
 
           {app.repository && (
             <div className="rounded-2xl border border-slate-200 bg-white p-6">
-              <h2 className="font-display text-base font-bold text-slate-900 mb-3">GitHub Repository</h2>
+              <h2 className="font-display text-base font-bold text-slate-900 mb-3">
+                {app.sourceType === 'fdroid' ? 'Source Code Repository' : 'GitHub Repository'}
+              </h2>
               <a
                 href={app.repository.htmlUrl}
                 target="_blank"

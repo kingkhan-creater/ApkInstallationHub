@@ -111,6 +111,7 @@
         "repositoryVerified": { "type": "boolean" },
         "platformReviewed": { "type": "boolean" },
         "showRepoPublicly": { "type": "boolean" },
+        "sourceType": { "type": "string", "enum": ["github", "fdroid"], "maxLength": 20 },
         "repoId": { "type": "number" },
         "repoFullName": { "type": "string", "maxLength": 200 },
         "repoHtmlUrl": { "type": "string", "maxLength": 300 },

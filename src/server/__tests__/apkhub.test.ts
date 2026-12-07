@@ -14,9 +14,16 @@ import {
   detectArchitecture,
   extractSha256FromGitHubDigest,
   isSupportedApkAsset,
+  isTrustedApkDownloadUrl,
   isTrustedGitHubDownloadUrl,
+  parseHumanSizeBytes,
   parseVersionInfo,
 } from '../apkMetadata.ts';
+import {
+  isValidFDroidPackageName,
+  parseFDroidPackageHtml,
+  parseFDroidSearchResponse,
+} from '../fdroidService.ts';
 import { clearRateLimitBuckets, createRateLimiter } from '../rateLimit.ts';
 import { requireAdmin, type AuthRequest } from '../authMiddleware.ts';
 import { verifyRepoOwnership, type GitHubRepoSummary } from '../githubService.ts';
@@ -204,5 +211,87 @@ describe('Rate Limiting & RBAC Authorization Guards', () => {
     expect(verifyRepoOwnership({ ...baseRepo, permissions: { push: true } }, 'bob')).toBe(true);
     expect(verifyRepoOwnership(baseRepo, 'bob')).toBe(false);
     expect(verifyRepoOwnership(baseRepo, '')).toBe(false);
+  });
+});
+
+describe('F-Droid Open-Source Catalog Parsers & SSRF Guards', () => {
+  it('validates package identifiers strictly and trusts only HTTPS F-Droid/GitHub hosts', () => {
+    expect(isValidFDroidPackageName('org.schabi.newpipe')).toBe(true);
+    expect(isValidFDroidPackageName('org.localsend.localsend_app')).toBe(true);
+    expect(isValidFDroidPackageName('../secret')).toBe(false);
+    expect(isValidFDroidPackageName('pkg?redirect=evil')).toBe(false);
+
+    expect(isTrustedApkDownloadUrl('https://f-droid.org/repo/org.schabi.newpipe_1017.apk')).toBe(true);
+    expect(isTrustedApkDownloadUrl('https://ftp.fau.de/fdroid/repo/org.schabi.newpipe_1017.apk')).toBe(true);
+    expect(isTrustedApkDownloadUrl('http://f-droid.org/repo/app.apk')).toBe(false);
+    expect(isTrustedApkDownloadUrl('https://169.254.169.254/repo/app.apk')).toBe(false);
+  });
+
+  it('parses human-readable APK size strings into bytes', () => {
+    expect(parseHumanSizeBytes('16 MiB')).toBe(16 * 1024 * 1024);
+    expect(parseHumanSizeBytes('512 KiB')).toBe(512 * 1024);
+    expect(parseHumanSizeBytes('2.5 MB')).toBe(2500000);
+    expect(parseHumanSizeBytes('unknown')).toBe(0);
+  });
+
+  it('parses F-Droid search API responses safely', () => {
+    const parsed = parseFDroidSearchResponse({
+      apps: [
+        {
+          name: 'LocalSend',
+          summary: 'Share files with nearby devices',
+          icon: 'https://f-droid.org/repo/org.localsend.localsend_app/en-US/icon.png',
+          url: 'https://f-droid.org/en/packages/org.localsend.localsend_app',
+        },
+        {
+          name: 'BadEntry',
+          summary: 'Ignored',
+          icon: 'http://insecure.local/icon.png',
+          url: 'https://f-droid.org/en/packages/invalid/../pkg',
+        },
+      ],
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      packageName: 'org.localsend.localsend_app',
+      name: 'LocalSend',
+      fdroidUrl: 'https://f-droid.org/en/packages/org.localsend.localsend_app/',
+    });
+  });
+
+  it('parses F-Droid package HTML metadata and APK releases accurately', () => {
+    const sampleHtml = `
+      <img class="package-icon" src="https://f-droid.org/repo/org.schabi.newpipe/en-US/icon.png">
+      <h3 class="package-name">NewPipe</h3>
+      <div class="package-summary">Lightweight video player</div>
+      <div class="package-description" dir="auto">Watch videos offline.<br>Zero tracking.</div>
+      <li id="author"><a href="mailto:dev@example.com">Team NewPipe</a></li>
+      <li id="license"><a href="https://gnu.org">GPL-3.0</a></li>
+      <li id="website"><a href="https://newpipe.net">Website</a></li>
+      <li id="source_code"><a href="https://github.com/TeamNewPipe/NewPipe">Source Code</a></li>
+      <li class="js_slide screenshot"><img src="https://f-droid.org/repo/org.schabi.newpipe/en-US/phoneScreenshots/01.png"></li>
+      <li class="package-version" id="latest">
+        <div class="package-version-header"><b>Version 0.29.3</b> (1017) Added on Nov 13, 2026</div>
+        <p class="package-version-nativecode"><code class="package-nativecode">arm64-v8a</code><code class="package-nativecode">x86_64</code></p>
+        <p class="package-version-requirement">This version requires Android 6.0 or newer.</p>
+        <p class="package-version-download"><b><a href="https://f-droid.org/repo/org.schabi.newpipe_1017.apk">Download APK</a></b> 16 MiB</p>
+      </li>
+    `;
+
+    const detail = parseFDroidPackageHtml('org.schabi.newpipe', sampleHtml, { suggestedVersionCode: 1017 });
+    expect(detail.name).toBe('NewPipe');
+    expect(detail.authorName).toBe('Team NewPipe');
+    expect(detail.licenseName).toBe('GPL-3.0');
+    expect(detail.sourceCodeUrl).toBe('https://github.com/TeamNewPipe/NewPipe');
+    expect(detail.screenshots).toEqual(['https://f-droid.org/repo/org.schabi.newpipe/en-US/phoneScreenshots/01.png']);
+    expect(detail.releases).toHaveLength(1);
+    expect(detail.releases[0]).toMatchObject({
+      versionName: '0.29.3',
+      versionCode: 1017,
+      sizeBytes: 16 * 1024 * 1024,
+      minSdk: 23,
+      architectures: ['arm64-v8a', 'x86_64'],
+      downloadUrl: 'https://f-droid.org/repo/org.schabi.newpipe_1017.apk',
+    });
   });
 });

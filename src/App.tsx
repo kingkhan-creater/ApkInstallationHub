@@ -7,6 +7,7 @@ import { NotFoundState } from './components/StateViews.tsx';
 import { HomeScreen } from './features/apps/HomeScreen.tsx';
 import { ExploreAppsScreen } from './features/apps/ExploreAppsScreen.tsx';
 import { AppDetailScreen } from './features/apps/AppDetailScreen.tsx';
+import { FDroidAppDetailScreen } from './features/fdroid/FDroidAppDetailScreen.tsx';
 import { DownloadScreen } from './features/downloads/DownloadScreen.tsx';
 import { DeveloperProfileScreen } from './features/developers/DeveloperProfileScreen.tsx';
 import { InstallGuideScreen } from './features/apps/InstallGuideScreen.tsx';
@@ -33,6 +34,7 @@ export default function App() {
               <Route path="/explore" element={<ExploreAppsScreen />} />
               <Route path="/search" element={<ExploreAppsScreen />} />
               <Route path="/install-guide" element={<InstallGuideScreen />} />
+              <Route path="/apps/fdroid/:packageName" element={<FDroidAppDetailScreen />} />
               <Route path="/apps/:slug" element={<AppDetailScreen />} />
               <Route path="/apps/:slug/releases/:version" element={<AppDetailScreen />} />
               <Route path="/apps/:slug/download" element={<DownloadScreen />} />
@@ -54,6 +56,7 @@ export default function App() {
 
               {/* Admin Panel */}
               <Route path="/admin" element={<AdminDashboardScreen />} />
+              <Route path="/admin/fdroid" element={<AdminDashboardScreen />} />
               <Route path="/admin/apps" element={<AppModerationScreen />} />
               <Route path="/admin/apps/:id" element={<AppModerationScreen />} />
               <Route path="/admin/developers" element={<AdminDashboardScreen />} />
