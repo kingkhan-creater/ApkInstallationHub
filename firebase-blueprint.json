@@ -43,6 +43,7 @@
         "githubProfileUrl": { "type": "string", "maxLength": 300 },
         "isVerified": { "type": "boolean" },
         "isFeatured": { "type": "boolean" },
+        "showOnHome": { "type": "boolean" },
         "isSuspended": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -109,6 +110,7 @@
         "githubConnected": { "type": "boolean" },
         "repositoryVerified": { "type": "boolean" },
         "platformReviewed": { "type": "boolean" },
+        "showRepoPublicly": { "type": "boolean" },
         "repoId": { "type": "number" },
         "repoFullName": { "type": "string", "maxLength": 200 },
         "repoHtmlUrl": { "type": "string", "maxLength": 300 },

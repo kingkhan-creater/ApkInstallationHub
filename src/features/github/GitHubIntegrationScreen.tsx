@@ -7,7 +7,7 @@ import { SeoHead } from '../../components/SeoHead.tsx';
 import { UnauthorizedState } from '../../components/StateViews.tsx';
 
 export function GitHubIntegrationScreen() {
-  const { user, loading, githubCallbackUrl, loginWithGitHubPopup, disconnectGitHub } = useAuth();
+  const { user, loading, authError, githubCallbackUrl, loginWithGitHubPopup, disconnectGitHub } = useAuth();
   const [repos, setRepos] = useState<Array<{ id: number; fullName: string; htmlUrl: string }>>([]);
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -48,6 +48,12 @@ export function GitHubIntegrationScreen() {
       </Link>
 
       <h1 className="font-display text-2xl font-bold text-slate-900">GitHub Integration</h1>
+
+      {authError && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800">
+          {authError}
+        </div>
+      )}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -94,15 +100,25 @@ export function GitHubIntegrationScreen() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto">
               {repos.map((r) => (
-                <a
+                <div
                   key={r.id}
-                  href={r.htmlUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-mono text-slate-800 hover:border-slate-300 truncate"
+                  className="px-3 py-2 rounded-lg border border-slate-200 text-xs flex items-center justify-between gap-2"
                 >
-                  {r.fullName}
-                </a>
+                  <a
+                    href={r.htmlUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-slate-800 hover:underline truncate"
+                  >
+                    {r.fullName}
+                  </a>
+                  <Link
+                    to={`/dashboard/apps/new?repo=${encodeURIComponent(r.fullName)}`}
+                    className="font-semibold text-emerald-700 hover:underline shrink-0"
+                  >
+                    Publish
+                  </Link>
+                </div>
               ))}
             </div>
           </div>

@@ -45,6 +45,8 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     }
     expect(rulesText).toContain('match /media/{mediaId}');
     expect(rulesText).toContain('function isValidImageRef(val, maxLen)');
+    expect(rulesText).toContain('showOnHome');
+    expect(rulesText).toContain('showRepoPublicly');
     expect(Object.keys(blueprint.firestore).length).toBeGreaterThanOrEqual(12);
   });
 });

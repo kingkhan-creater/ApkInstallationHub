@@ -45,6 +45,7 @@ interface ManagedAppDetail {
     privacyPolicyUrl: string;
     supportUrl: string;
     status: string;
+    showRepoPublicly: boolean;
     isDemo: boolean;
     latestVersionName: string;
   };
@@ -82,6 +83,7 @@ export function ReleaseManagementScreen() {
   const [iconUrl, setIconUrl] = useState('');
   const [screenshots, setScreenshots] = useState<Array<{ imageUrl: string; caption: string }>>([]);
   const [status, setStatus] = useState<'published' | 'draft'>('published');
+  const [showRepoPublicly, setShowRepoPublicly] = useState(true);
   const [mediaUploading, setMediaUploading] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -112,6 +114,7 @@ export function ReleaseManagementScreen() {
         }))
       );
       setStatus(res.app.status === 'published' ? 'published' : 'draft');
+      setShowRepoPublicly(res.app.showRepoPublicly !== false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load app management data.');
     } finally {
@@ -268,6 +271,7 @@ export function ReleaseManagementScreen() {
         fullDescription,
         iconUrl,
         screenshots: screenshots.filter((s) => isAllowedImageSrc(s.imageUrl)),
+        showRepoPublicly,
         status,
       });
       setSaveMessage('Application settings & media saved.');
@@ -668,6 +672,22 @@ export function ReleaseManagementScreen() {
                 <option value="draft">Draft (Private)</option>
               </select>
             </div>
+            <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showRepoPublicly}
+                onChange={(e) => setShowRepoPublicly(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-700"
+              />
+              <span className="text-xs leading-relaxed">
+                <span className="block font-semibold text-slate-900">
+                  Show GitHub repository link publicly on app page
+                </span>
+                <span className="text-slate-500">
+                  Uncheck this to hide your repository link and name from visitors while still offering direct APK downloads.
+                </span>
+              </span>
+            </label>
             {saveMessage && <p className="text-xs font-medium text-emerald-700">{saveMessage}</p>}
             <button
               type="submit"

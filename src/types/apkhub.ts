@@ -50,6 +50,7 @@ export interface AppCardItem {
     isVerified: boolean;
   } | null;
   verification: VerificationSummary;
+  showRepoPublicly?: boolean;
   featured: { label: string; position: number } | null;
   tags: Array<{ name: string; slug: string }>;
 }

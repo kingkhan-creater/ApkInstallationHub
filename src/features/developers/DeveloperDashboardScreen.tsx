@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   BarChart3,
+  CheckCircle2,
   ExternalLink,
   Github,
+  KeyRound,
   LayoutGrid,
   LogOut,
   Plus,
   RefreshCw,
   Settings,
+  ShieldCheck,
   User,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api.ts';
@@ -34,6 +37,7 @@ interface DashboardOverview {
     bio: string;
     websiteUrl: string;
     isVerified: boolean;
+    showOnHome: boolean;
     githubConnected: boolean;
     githubLogin: string;
     githubProfileUrl: string;
@@ -70,11 +74,22 @@ interface DashboardOverview {
   }>;
 }
 
+const EMPTY_OVERVIEW: DashboardOverview = {
+  developer: null,
+  totalDownloads: 0,
+  totalReleases: 0,
+  apps: [],
+  recentEvents: [],
+};
+
 export function DeveloperDashboardScreen() {
-  const { user, loading: authLoading, loginWithGoogle, logout } = useAuth();
+  const { user, loading: authLoading, authError, loginWithGoogle, loginWithGitHubPopup, logout } = useAuth();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [data, setData] = useState<DashboardOverview | null>(null);
+  const [githubRepos, setGithubRepos] = useState<RepoPreviewInput[]>([]);
+  const [reposLoading, setReposLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
@@ -84,6 +99,7 @@ export function DeveloperDashboardScreen() {
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
   const [websiteUrl, setWebsiteUrl] = useState('');
+  const [showOnHome, setShowOnHome] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMessage, setProfileMessage] = useState<string | null>(null);
 
@@ -97,10 +113,41 @@ export function DeveloperDashboardScreen() {
           ? 'apps'
           : 'overview';
 
+  useEffect(() => {
+    if (searchParams.get('ghConnected') === '1') {
+      setSyncBanner(
+        user?.githubLogin
+          ? `GitHub connected as @${user.githubLogin}.`
+          : 'GitHub connected successfully.'
+      );
+      const next = new URLSearchParams(searchParams);
+      next.delete('ghConnected');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, user?.githubLogin]);
+
   const loadDashboard = useCallback(async () => {
-    if (!user || !user.firebaseSignedIn) return;
-    setLoading(true);
+    if (!user) return;
     setError(null);
+
+    if (user.githubConnected) {
+      setReposLoading(true);
+      apiRequest<{ repos: RepoPreviewInput[] }>('/api/github/repos')
+        .then((res) => setGithubRepos(res.repos || []))
+        .catch(() => setGithubRepos([]))
+        .finally(() => setReposLoading(false));
+    } else {
+      setGithubRepos([]);
+    }
+
+    if (!user.firebaseSignedIn) {
+      setData(EMPTY_OVERVIEW);
+      setDisplayName(user.name || user.githubLogin || 'Developer');
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     try {
       const overviewRes = await fetchDeveloperDashboardData(user.uid);
       setData(overviewRes);
@@ -108,6 +155,7 @@ export function DeveloperDashboardScreen() {
         setDisplayName(overviewRes.developer.displayName);
         setBio(overviewRes.developer.bio);
         setWebsiteUrl(overviewRes.developer.websiteUrl);
+        setShowOnHome(Boolean(overviewRes.developer.showOnHome));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load developer dashboard.');
@@ -117,7 +165,7 @@ export function DeveloperDashboardScreen() {
   }, [user]);
 
   useEffect(() => {
-    if (user?.firebaseSignedIn) {
+    if (user) {
       void loadDashboard();
     } else if (!authLoading) {
       setLoading(false);
@@ -167,11 +215,14 @@ export function DeveloperDashboardScreen() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user?.firebaseSignedIn) return;
+    if (!user?.firebaseSignedIn) {
+      setProfileMessage('Link your Google account above first to save a public Firestore profile.');
+      return;
+    }
     setSavingProfile(true);
     setProfileMessage(null);
     try {
-      await updateDeveloperProfileDoc(user.uid, { displayName, bio, websiteUrl });
+      await updateDeveloperProfileDoc(user.uid, { displayName, bio, websiteUrl, showOnHome });
       setProfileMessage('Developer profile updated.');
       await loadDashboard();
     } catch (err) {
@@ -181,7 +232,7 @@ export function DeveloperDashboardScreen() {
     }
   };
 
-  if (authLoading || (user?.firebaseSignedIn && loading)) {
+  if (authLoading || (user && loading)) {
     return <LoadingState message="Loading developer console..." />;
   }
 
@@ -189,39 +240,17 @@ export function DeveloperDashboardScreen() {
     return (
       <UnauthorizedState
         title="Developer Sign In Required"
-        description="Sign in with Google and connect GitHub to publish apps, manage repositories, and synchronize APK releases."
+        description="Sign in with GitHub or Google to open the Developer Console, browse repositories, and publish APK releases."
       />
-    );
-  }
-
-  if (!user.firebaseSignedIn) {
-    return (
-      <div className="max-w-lg mx-auto px-4 py-12">
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-4">
-          <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
-            <Github className="w-6 h-6" />
-          </div>
-          <h1 className="font-display text-xl font-bold text-slate-900">
-            GitHub Connected (@{user.githubLogin})
-          </h1>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Finish signing in with your Google account to unlock your Firestore Developer Console, save app listings, and sync APK releases.
-          </p>
-          <button
-            type="button"
-            onClick={() => void loginWithGoogle()}
-            className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors"
-          >
-            Complete Sign-In with Google
-          </button>
-        </div>
-      </div>
     );
   }
 
   if (error) {
     return <ErrorState message={error} onRetry={loadDashboard} />;
   }
+
+  const overview = data || EMPTY_OVERVIEW;
+  const publishedOrDraftApps = overview.apps;
 
   const navItems = [
     { to: '/dashboard', label: 'Overview', id: 'overview', icon: LayoutGrid },
@@ -244,13 +273,24 @@ export function DeveloperDashboardScreen() {
         <aside className="lg:w-64 shrink-0 space-y-2">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 mb-4">
             <div className="font-display font-bold text-sm text-slate-900 truncate">
-              {data?.developer?.displayName || user.name}
+              {overview.developer?.displayName || user.name || user.githubLogin}
             </div>
             <div className="text-xs font-mono text-slate-500 truncate mt-0.5">
-              @{data?.developer?.username || user.developerUsername}
+              @{overview.developer?.username || user.developerUsername || user.githubLogin || 'developer'}
             </div>
-            <div className="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-600 flex items-center justify-between">
-              <span>{user.githubConnected ? `GitHub: @${user.githubLogin}` : 'GitHub not linked'}</span>
+            <div className="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-600 flex items-center justify-between gap-2">
+              <span className="truncate">
+                {user.githubConnected ? `GitHub: @${user.githubLogin}` : 'GitHub not linked'}
+              </span>
+              {!user.githubConnected && (
+                <button
+                  type="button"
+                  onClick={() => void loginWithGitHubPopup()}
+                  className="text-emerald-700 font-semibold hover:underline shrink-0"
+                >
+                  Connect
+                </button>
+              )}
             </div>
           </div>
 
@@ -303,54 +343,119 @@ export function DeveloperDashboardScreen() {
             </Link>
           </div>
 
-          {syncBanner && (
-            <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-800">
-              {syncBanner}
+          {authError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">
+              {authError}
             </div>
           )}
 
-          {section === 'overview' && data && (
+          {syncBanner && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm text-emerald-950 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>{syncBanner}</span>
+            </div>
+          )}
+
+          {user.firebaseSignedIn && !user.githubConnected && (
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="font-display font-semibold text-sm text-slate-900 flex items-center gap-2">
+                  <Github className="w-4 h-4 text-slate-800" />
+                  Connect GitHub to Publish Apps
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Your Google developer session is ready. Link GitHub now (one-click OAuth or Personal Access Token) to verify your repositories and sync APK releases.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void loginWithGitHubPopup()}
+                  className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5"
+                >
+                  <Github className="w-3.5 h-3.5" />
+                  Connect GitHub
+                </button>
+                <Link
+                  to="/login"
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Use Token
+                </Link>
+              </div>
+            </div>
+          )}
+
+          {!user.firebaseSignedIn && user.githubConnected && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="font-display font-semibold text-sm text-amber-950 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-amber-700" />
+                  GitHub Console Active (@{user.githubLogin})
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  You can browse your GitHub repositories, inspect APK releases, and configure new app listings right now. Firestore security rules require a quick 1-click Google verification when saving public listings to the directory.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loginWithGoogle()}
+                className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 shrink-0 whitespace-nowrap"
+              >
+                Verify with Google
+              </button>
+            </div>
+          )}
+
+          {section === 'overview' && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
-                <div className="text-xs text-slate-500">Published &amp; Draft Apps</div>
+                <div className="text-xs text-slate-500">
+                  {user.firebaseSignedIn ? 'Published & Draft Apps' : 'Connected GitHub Repos'}
+                </div>
                 <div className="font-display text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                  {data.apps.length}
+                  {user.firebaseSignedIn ? publishedOrDraftApps.length : githubRepos.length}
                 </div>
               </div>
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
                 <div className="text-xs text-slate-500">Indexed Releases</div>
                 <div className="font-display text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                  {data.totalReleases}
+                  {overview.totalReleases}
                 </div>
               </div>
               <div className="rounded-2xl border border-slate-200 bg-white p-5">
                 <div className="text-xs text-slate-500">Download Clicks</div>
                 <div className="font-display text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                  {data.totalDownloads.toLocaleString()}
+                  {overview.totalDownloads.toLocaleString()}
                 </div>
               </div>
             </div>
           )}
 
-          {(section === 'overview' || section === 'apps') && data && (
+          {(section === 'overview' || section === 'apps') && user.firebaseSignedIn && (
             <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
               <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
                 <h2 className="font-display font-bold text-base text-slate-900">Connected Apps</h2>
-                <span className="text-xs text-slate-500 tabular-nums">{data.apps.length} total</span>
+                <span className="text-xs text-slate-500 tabular-nums">{publishedOrDraftApps.length} total</span>
               </div>
 
-              {data.apps.length === 0 ? (
+              {publishedOrDraftApps.length === 0 ? (
                 <div className="p-8">
                   <EmptyState
                     title="No apps published yet"
-                    description="Connect a GitHub repository with Android APK releases to create your first public app listing."
+                    description={
+                      user.githubConnected
+                        ? 'Select one of your GitHub repositories below or click Publish App to create your first listing.'
+                        : 'Connect GitHub above to verify repository ownership and publish your first public app listing.'
+                    }
                     actionLabel="Publish Your First App"
                     actionTo="/dashboard/apps/new"
                   />
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {data.apps.map((app) => (
+                  {publishedOrDraftApps.map((app) => (
                     <div
                       key={app.id}
                       className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
@@ -368,14 +473,18 @@ export function DeveloperDashboardScreen() {
                             <span className="text-xs text-slate-500 capitalize">· {app.status}</span>
                           </div>
                           <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
-                            <span className="font-mono">{app.packageName}</span>
-                            {app.repository && (
+                            {app.packageName && (
                               <>
+                                <span className="font-mono">{app.packageName}</span>
                                 <span aria-hidden="true">·</span>
-                                <span className="font-mono">{app.repository.fullName}</span>
                               </>
                             )}
-                            <span aria-hidden="true">·</span>
+                            {app.repository && (
+                              <>
+                                <span className="font-mono">{app.repository.fullName}</span>
+                                <span aria-hidden="true">·</span>
+                              </>
+                            )}
                             <span className="tabular-nums">{app.releaseCount} releases</span>
                             <span aria-hidden="true">·</span>
                             <span className="tabular-nums">{app.downloadCount.toLocaleString()} downloads</span>
@@ -416,13 +525,64 @@ export function DeveloperDashboardScreen() {
             </section>
           )}
 
-          {section === 'analytics' && data && (
+          {(section === 'overview' || section === 'apps') && user.githubConnected && (
+            <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display font-bold text-base text-slate-900">
+                    Your GitHub Repositories (@{user.githubLogin})
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Owned or maintainer repositories verified with GitHub. Pick any repo to inspect releases and publish.
+                  </p>
+                </div>
+                <span className="text-xs text-slate-500 tabular-nums shrink-0">
+                  {reposLoading ? 'Loading...' : `${githubRepos.length} repos`}
+                </span>
+              </div>
+
+              {reposLoading ? (
+                <div className="p-6 text-xs text-slate-500">Fetching repositories from GitHub...</div>
+              ) : githubRepos.length === 0 ? (
+                <div className="p-6 text-sm text-slate-500">
+                  No owned or maintainer repositories found on @{user.githubLogin}.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                  {githubRepos.slice(0, 20).map((repo) => (
+                    <div
+                      key={repo.id}
+                      className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono font-semibold text-sm text-slate-900 truncate flex items-center gap-2">
+                          <Github className="w-4 h-4 text-slate-700 shrink-0" />
+                          {repo.fullName}
+                        </div>
+                        {repo.description && (
+                          <p className="text-xs text-slate-500 mt-0.5 truncate">{repo.description}</p>
+                        )}
+                      </div>
+                      <Link
+                        to={`/dashboard/apps/new?repo=${encodeURIComponent(repo.fullName)}`}
+                        className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 whitespace-nowrap self-start sm:self-auto"
+                      >
+                        Publish App
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {section === 'analytics' && (
             <div className="space-y-6">
               <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
                 <div className="px-6 py-4 border-b border-slate-100">
                   <h2 className="font-display font-bold text-base text-slate-900">Downloads by Application</h2>
                 </div>
-                {data.apps.length === 0 ? (
+                {overview.apps.length === 0 ? (
                   <div className="p-6 text-sm text-slate-500">No applications created yet.</div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -435,7 +595,7 @@ export function DeveloperDashboardScreen() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {data.apps.map((row) => (
+                        {overview.apps.map((row) => (
                           <tr key={row.id}>
                             <td className="px-6 py-3 font-medium text-slate-900">{row.name}</td>
                             <td className="px-6 py-3 font-mono text-xs text-slate-600">
@@ -456,11 +616,11 @@ export function DeveloperDashboardScreen() {
                 <div className="px-6 py-4 border-b border-slate-100">
                   <h2 className="font-display font-bold text-base text-slate-900">Recent Download Activity</h2>
                 </div>
-                {data.recentEvents.length === 0 ? (
+                {overview.recentEvents.length === 0 ? (
                   <div className="p-6 text-sm text-slate-500">No download click events recorded yet.</div>
                 ) : (
                   <div className="divide-y divide-slate-100 text-xs">
-                    {data.recentEvents.slice(0, 20).map((ev) => (
+                    {overview.recentEvents.slice(0, 20).map((ev) => (
                       <div key={ev.id} className="px-6 py-3 flex items-center justify-between">
                         <span className="font-mono text-slate-700">
                           {ev.assetId} · {ev.userAgentFamily}
@@ -516,6 +676,22 @@ export function DeveloperDashboardScreen() {
                     className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
+                <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showOnHome}
+                    onChange={(e) => setShowOnHome(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-700"
+                  />
+                  <span className="text-xs leading-relaxed">
+                    <span className="block font-semibold text-slate-900">
+                      Show my developer profile on the APKHub Home Page
+                    </span>
+                    <span className="text-slate-500">
+                      Off by default. Turn this on only if you want your studio card listed publicly on the main Home page.
+                    </span>
+                  </span>
+                </label>
                 {profileMessage && (
                   <p className="text-xs font-medium text-emerald-700">{profileMessage}</p>
                 )}
@@ -534,18 +710,20 @@ export function DeveloperDashboardScreen() {
             <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
               <div>
                 <h2 className="font-display font-bold text-lg text-slate-900">Account Settings</h2>
-                <p className="text-xs text-slate-500 mt-1">Manage your active session and GitHub connection.</p>
+                <p className="text-xs text-slate-500 mt-1">Manage your active session, Google verification, and GitHub connection.</p>
               </div>
               <dl className="divide-y divide-slate-100 text-sm border-y border-slate-100">
-                <div className="py-3 flex justify-between">
-                  <dt className="text-slate-500">Email</dt>
-                  <dd className="text-slate-900">{user.email}</dd>
+                <div className="py-3 flex justify-between gap-4">
+                  <dt className="text-slate-500">Google Verification (Firestore)</dt>
+                  <dd className="text-slate-900">
+                    {user.firebaseSignedIn ? user.email : 'Not linked yet (optional until saving)'}
+                  </dd>
                 </div>
-                <div className="py-3 flex justify-between">
+                <div className="py-3 flex justify-between gap-4">
                   <dt className="text-slate-500">Role</dt>
                   <dd className="font-mono text-slate-900">{user.role}</dd>
                 </div>
-                <div className="py-3 flex justify-between">
+                <div className="py-3 flex justify-between gap-4">
                   <dt className="text-slate-500">GitHub Integration</dt>
                   <dd className="text-slate-900">
                     {user.githubConnected ? `@${user.githubLogin}` : 'Not connected'}
@@ -553,6 +731,15 @@ export function DeveloperDashboardScreen() {
                 </div>
               </dl>
               <div className="flex flex-wrap gap-3">
+                {!user.firebaseSignedIn && (
+                  <button
+                    type="button"
+                    onClick={() => void loginWithGoogle()}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+                  >
+                    Verify Google Account
+                  </button>
+                )}
                 <Link
                   to="/dashboard/github"
                   className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 hover:bg-slate-50"

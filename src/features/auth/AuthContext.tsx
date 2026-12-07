@@ -1,6 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../../lib/firebase.ts';
+import {
+  GithubAuthProvider,
+  linkWithPopup,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import { auth, githubAuthProvider, googleAuthProvider } from '../../lib/firebase.ts';
 import { apiRequest, setGitHubSealedToken } from '../../lib/api.ts';
 import {
   linkGitHubToDeveloperProfile,
@@ -54,6 +61,23 @@ function buildGitHubOnlyUser(gh: GitHubSessionSummary): AuthUser {
   };
 }
 
+function formatAuthError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback;
+  const raw = err.message.trim();
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed.error && /Missing or insufficient permissions/i.test(parsed.error)) {
+        return 'Unable to verify Firestore profile permissions. Please click Continue with Google Account once more.';
+      }
+      if (parsed.error) return parsed.error;
+    } catch {
+      // Fall back below
+    }
+  }
+  return raw || fallback;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -82,14 +106,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (fbUser: FirebaseUser | null) => {
       const gh = await fetchStatelessGitHubStatus();
       if (fbUser) {
+        if (!fbUser.emailVerified) {
+          if (gh.connected && gh.login) {
+            setUser(buildGitHubOnlyUser(gh));
+            setAuthError(null);
+          } else {
+            const screenName =
+              (fbUser as { reloadUserInfo?: { screenName?: string } }).reloadUserInfo?.screenName || null;
+            if (screenName) {
+              setUser(
+                buildGitHubOnlyUser({
+                  connected: true,
+                  login: screenName,
+                  avatarUrl: fbUser.photoURL || null,
+                  profileUrl: `https://github.com/${screenName}`,
+                  name: fbUser.displayName || screenName,
+                  bio: null,
+                })
+              );
+            } else {
+              setUser(null);
+            }
+          }
+          setLoading(false);
+          return;
+        }
         try {
           const synced = await syncFirebaseUserToFirestore(fbUser, gh);
           setUser(synced);
+          setAuthError(null);
         } catch (err) {
           console.error('Firestore profile sync failed:', err);
-          setAuthError(
-            err instanceof Error ? err.message : 'Unable to sync your profile with Firestore.'
-          );
+          setAuthError(formatAuthError(err, 'Unable to sync your profile with Firestore.'));
           setUser(gh.connected ? buildGitHubOnlyUser(gh) : null);
         }
       } else if (gh.connected && gh.login) {
@@ -169,6 +217,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const gh = await fetchStatelessGitHubStatus();
       const synced = await syncFirebaseUserToFirestore(cred.user, gh);
       setUser(synced);
+      setAuthError(null);
       return synced;
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
@@ -181,44 +230,143 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (code === 'auth/popup-closed-by-user') {
         return null;
       }
-      const message = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      setAuthError(message);
+      setAuthError(formatAuthError(err, 'Google Sign-In failed.'));
       return null;
     }
   }, [fetchStatelessGitHubStatus]);
 
+  const sealGitHubAccessToken = useCallback(async (accessToken: string): Promise<GitHubSessionSummary | null> => {
+    const res = await apiRequest<{ sealedToken: string; github: GitHubSessionSummary }>('/api/auth/github/pat', {
+      method: 'POST',
+      body: JSON.stringify({ token: accessToken }),
+    });
+    if (res.sealedToken) {
+      setGitHubSealedToken(res.sealedToken);
+    }
+    return res.github || null;
+  }, []);
+
+  const fallbackServerGitHubOAuth = useCallback(async () => {
+    const res = await apiRequest<{
+      configured: boolean;
+      url?: string;
+      callbackUrl?: string;
+      message?: string;
+    }>('/api/auth/github/url');
+
+    if (!res.configured || !res.url) {
+      setAuthError(
+        res.message ||
+          'GitHub OAuth is not configured yet. You can connect with a GitHub Personal Access Token or Google Sign-In below.'
+      );
+      return;
+    }
+
+    const isEmbeddedIframe = window.self !== window.top;
+    if (!isEmbeddedIframe) {
+      window.location.assign(res.url);
+      return;
+    }
+
+    const popup = window.open(res.url, 'apkhub_github_oauth', 'width=620,height=720');
+    if (!popup) {
+      setAuthError('Popup was blocked by your browser. Please allow popups and try again.');
+    }
+  }, []);
+
   const loginWithGitHubPopup = useCallback(async () => {
     setAuthError(null);
-    try {
-      const res = await apiRequest<{
-        configured: boolean;
-        url?: string;
-        callbackUrl?: string;
-        message?: string;
-      }>('/api/auth/github/url');
+    const currentFb = auth.currentUser;
+    const alreadyLinkedGitHub = Boolean(
+      currentFb?.providerData?.some((p) => p.providerId === 'github.com')
+    );
 
-      if (!res.configured || !res.url) {
+    try {
+      const cred =
+        currentFb && !alreadyLinkedGitHub
+          ? await linkWithPopup(currentFb, githubAuthProvider)
+          : await signInWithPopup(auth, githubAuthProvider);
+
+      setFirebaseUser(cred.user);
+      const oauthCred = GithubAuthProvider.credentialFromResult(cred);
+      let gh: GitHubSessionSummary = EMPTY_GITHUB;
+      if (oauthCred?.accessToken) {
+        try {
+          const sealed = await sealGitHubAccessToken(oauthCred.accessToken);
+          if (sealed) gh = sealed;
+        } catch (sealErr) {
+          console.error('Failed to seal GitHub OAuth token:', sealErr);
+        }
+      }
+      if (!gh.connected) {
+        gh = await fetchStatelessGitHubStatus();
+      }
+
+      if (cred.user.emailVerified) {
+        const synced = await syncFirebaseUserToFirestore(cred.user, gh);
+        setUser(synced);
+        setAuthError(null);
+      } else if (gh.connected) {
+        setUser(buildGitHubOnlyUser(gh));
+        setAuthError(null);
+      } else {
+        await hydrateSession(cred.user);
+      }
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+
+      // If GitHub OAuth returned an access token even though Firebase email/credential already belongs to a Google user,
+      // seal the GitHub token so repositories connect immediately without failing.
+      const recoveredCred = GithubAuthProvider.credentialFromError(err as never);
+      if (recoveredCred?.accessToken) {
+        try {
+          const gh = await sealGitHubAccessToken(recoveredCred.accessToken);
+          if (gh?.connected) {
+            if (auth.currentUser && auth.currentUser.emailVerified) {
+              await linkGitHubToDeveloperProfile(auth.currentUser.uid, gh);
+              const synced = await syncFirebaseUserToFirestore(auth.currentUser, gh);
+              setUser(synced);
+              setAuthError(null);
+              return;
+            }
+            setUser(buildGitHubOnlyUser(gh));
+            setAuthError(
+              code === 'auth/account-exists-with-different-credential'
+                ? 'Your GitHub repositories are now connected! Click Continue with Google Account to link Firestore under the same email.'
+                : null
+            );
+            return;
+          }
+        } catch {
+          // Continue to standard error/fallback handling below
+        }
+      }
+
+      if (code === 'auth/unauthorized-domain') {
         setAuthError(
-          res.message ||
-            'GitHub OAuth Client ID and Secret are not configured yet. Connect with a GitHub Personal Access Token or Google Sign-In below.'
+          `Add "${window.location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized domains to enable GitHub Sign-In.`
         );
         return;
       }
 
-      const isEmbeddedIframe = window.self !== window.top;
-      if (!isEmbeddedIframe) {
-        window.location.assign(res.url);
+      if (code === 'auth/operation-not-allowed' || code === 'auth/provider-already-linked') {
+        await fallbackServerGitHubOAuth();
         return;
       }
 
-      const popup = window.open(res.url, 'apkhub_github_oauth', 'width=620,height=720');
-      if (!popup) {
-        setAuthError('Popup was blocked by your browser. Please allow popups and try again.');
+      if (code === 'auth/account-exists-with-different-credential') {
+        setAuthError(
+          'This email is already registered with Google. Click Continue with Google Account first, then connect GitHub from your Console.'
+        );
+        return;
       }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "We couldn't connect your GitHub account. Please try again.");
+
+      setAuthError(formatAuthError(err, "We couldn't connect your GitHub account. Please try again."));
     }
-  }, []);
+  }, [fallbackServerGitHubOAuth, fetchStatelessGitHubStatus, hydrateSession, sealGitHubAccessToken]);
 
   const connectGitHubPat = useCallback(async (token: string): Promise<AuthUser> => {
     setAuthError(null);

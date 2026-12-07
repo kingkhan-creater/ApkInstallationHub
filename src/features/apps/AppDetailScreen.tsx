@@ -261,7 +261,9 @@ export function AppDetailScreen() {
               </div>
             )}
             <span className="text-xs text-slate-500 text-center lg:text-right">
-              Direct from GitHub Release · Play Protect stays enabled
+              {app.showRepoPublicly === false
+                ? 'Developer-signed APK · Play Protect stays enabled'
+                : 'Direct from GitHub Release · Play Protect stays enabled'}
             </span>
           </div>
         </div>
@@ -293,9 +295,11 @@ export function AppDetailScreen() {
               <span>
                 {app.verification.platformReviewed
                   ? 'Platform Reviewed'
-                  : app.verification.repositoryVerified
-                    ? 'Repository Verified'
-                    : 'GitHub Connected'}
+                  : app.showRepoPublicly === false
+                    ? 'Publisher Verified'
+                    : app.verification.repositoryVerified
+                      ? 'Repository Verified'
+                      : 'GitHub Connected'}
               </span>
             </div>
           </div>
@@ -532,19 +536,23 @@ export function AppDetailScreen() {
             <h2 className="font-display text-base font-bold text-slate-900">Verification Status</h2>
             <ul className="space-y-2.5 text-xs">
               <li className="flex items-center justify-between">
-                <span className="text-slate-600">GitHub Connected</span>
+                <span className="text-slate-600">
+                  {app.showRepoPublicly === false ? 'Publisher Ownership' : 'GitHub Connected'}
+                </span>
                 <span className={`inline-flex items-center gap-1 font-medium ${app.verification.githubConnected ? 'text-emerald-700' : 'text-slate-400'}`}>
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  {app.verification.githubConnected ? 'Yes' : 'Pending'}
+                  {app.verification.githubConnected ? 'Verified' : 'Pending'}
                 </span>
               </li>
-              <li className="flex items-center justify-between">
-                <span className="text-slate-600">Repository Verified</span>
-                <span className={`inline-flex items-center gap-1 font-medium ${app.verification.repositoryVerified ? 'text-emerald-700' : 'text-slate-400'}`}>
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  {app.verification.repositoryVerified ? 'Verified' : 'Unverified'}
-                </span>
-              </li>
+              {app.showRepoPublicly !== false && (
+                <li className="flex items-center justify-between">
+                  <span className="text-slate-600">Repository Verified</span>
+                  <span className={`inline-flex items-center gap-1 font-medium ${app.verification.repositoryVerified ? 'text-emerald-700' : 'text-slate-400'}`}>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {app.verification.repositoryVerified ? 'Verified' : 'Unverified'}
+                  </span>
+                </li>
+              )}
               <li className="flex items-center justify-between">
                 <span className="text-slate-600">Platform Reviewed</span>
                 <span className={`inline-flex items-center gap-1 font-medium ${app.verification.platformReviewed ? 'text-emerald-700' : 'text-slate-500'}`}>
@@ -554,7 +562,9 @@ export function AppDetailScreen() {
               </li>
             </ul>
             <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100 leading-relaxed">
-              APKs come straight from the developer&apos;s GitHub Release. APKHub does not re-sign binaries or replace Google Play Protect.
+              {app.showRepoPublicly === false
+                ? 'Original developer-signed APK. APKHub does not re-sign binaries or replace Google Play Protect.'
+                : "APKs come straight from the developer's GitHub Release. APKHub does not re-sign binaries or replace Google Play Protect."}
             </p>
           </div>
 

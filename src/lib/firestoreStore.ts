@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -236,6 +237,7 @@ interface RawAppDoc {
   githubConnected: boolean;
   repositoryVerified: boolean;
   platformReviewed: boolean;
+  showRepoPublicly?: boolean;
   repoId: number;
   repoFullName: string;
   repoHtmlUrl: string;
@@ -284,6 +286,7 @@ function mapRawAppToCard(id: string, data: RawAppDoc): AppCardItem {
       repositoryVerified: Boolean(data.repositoryVerified),
       platformReviewed: Boolean(data.platformReviewed),
     },
+    showRepoPublicly: data.showRepoPublicly !== false,
     featured: data.featuredLabel
       ? { label: data.featuredLabel, position: Number(data.featuredPosition || 0) }
       : null,
@@ -294,82 +297,140 @@ function mapRawAppToCard(id: string, data: RawAppDoc): AppCardItem {
   };
 }
 
+const uidSyncQueues = new Map<string, Promise<unknown>>();
+
+async function withUidLock<T>(uid: string, fn: () => Promise<T>): Promise<T> {
+  const prev = uidSyncQueues.get(uid) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  uidSyncQueues.set(uid, next);
+  try {
+    return await next;
+  } finally {
+    if (uidSyncQueues.get(uid) === next) {
+      uidSyncQueues.delete(uid);
+    }
+  }
+}
+
+async function getDocFresh(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDocFromServer(ref);
+  } catch {
+    return await getDoc(ref);
+  }
+}
+
 /**
  * Synchronizes a Firebase-authenticated user (verified Google email) into
  * `/users/{uid}`, `/developers/{uid}`, and (for admin emails) `/admins/{uid}`.
+ * Serialized per `uid` so concurrent `onAuthStateChanged` + `signInWithPopup`
+ * calls never race on `setDoc` and violate immutable `createdAt` update rules.
  */
 export async function syncFirebaseUserToFirestore(
   fbUser: FirebaseUser,
   githubSession?: GitHubSessionSummary | null
 ): Promise<AuthUser> {
-  const uid = fbUser.uid;
-  const email = truncate(fbUser.email || `${uid}@firebase.local`, 254);
-  const name = truncate(fbUser.displayName || email.split('@')[0] || 'Developer', 120);
-  const avatarUrl = truncate(fbUser.photoURL || githubSession?.avatarUrl || '', 500);
-  const adminFlag = Boolean(fbUser.emailVerified && isAdminEmail(email));
-
-  const userRef = doc(db, 'users', uid);
-  let userRole: 'developer' | 'admin' = adminFlag ? 'admin' : 'developer';
-  let isSuspended = false;
-
-  try {
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) {
-      await setDoc(userRef, {
-        uid,
-        email,
-        name,
-        avatarUrl,
-        role: userRole,
-        isSuspended: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const existing = snap.data() as { role?: string; isSuspended?: boolean };
-      if (existing.role === 'admin' || adminFlag) userRole = 'admin';
-      isSuspended = Boolean(existing.isSuspended);
-      await updateDoc(userRef, {
-        email,
-        name,
-        avatarUrl,
-        updatedAt: serverTimestamp(),
-      });
+  return withUidLock(fbUser.uid, async () => {
+    const uid = fbUser.uid;
+    if (!fbUser.emailVerified) {
+      throw new Error('Your Google or GitHub account email must be verified before saving to Firestore.');
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
-  }
 
-  if (adminFlag) {
-    const adminRef = doc(db, 'admins', uid);
+    const email = truncate(fbUser.email || `${uid}@firebase.local`, 254);
+    const name = truncate(fbUser.displayName || githubSession?.name || email.split('@')[0] || 'Developer', 120);
+    const avatarUrl = truncate(fbUser.photoURL || githubSession?.avatarUrl || '', 500);
+    const adminFlag = Boolean(fbUser.emailVerified && isAdminEmail(email));
+
+    const hasGitHubProvider = fbUser.providerData.some((p) => p.providerId === 'github.com');
+    const reloadScreenName = (fbUser as { reloadUserInfo?: { screenName?: string } }).reloadUserInfo?.screenName || null;
+    const effectiveGitHub: GitHubSessionSummary | null = githubSession?.connected
+      ? githubSession
+      : hasGitHubProvider && reloadScreenName
+        ? {
+            connected: true,
+            login: reloadScreenName,
+            avatarUrl: fbUser.photoURL || null,
+            profileUrl: `https://github.com/${reloadScreenName}`,
+            name: fbUser.displayName || reloadScreenName,
+            bio: null,
+          }
+        : githubSession || null;
+
+    const userRef = doc(db, 'users', uid);
+    let userRole: 'developer' | 'admin' = adminFlag ? 'admin' : 'developer';
+    let isSuspended = false;
+
     try {
-      const adminSnap = await getDoc(adminRef);
-      if (!adminSnap.exists()) {
-        await setDoc(adminRef, {
-          uid,
+      const snap = await getDocFresh(userRef);
+      if (!snap.exists()) {
+        try {
+          await setDoc(userRef, {
+            uid,
+            email,
+            name,
+            avatarUrl,
+            role: userRole,
+            isSuspended: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (createErr) {
+          // Handle rare cross-tab race where another tab created users/{uid} milliseconds earlier
+          const retrySnap = await getDocFresh(userRef);
+          if (!retrySnap.exists()) throw createErr;
+          const existing = retrySnap.data() as { role?: string; isSuspended?: boolean };
+          if (existing.role === 'admin' || adminFlag) userRole = 'admin';
+          isSuspended = Boolean(existing.isSuspended);
+          await updateDoc(userRef, {
+            email,
+            name,
+            avatarUrl,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else {
+        const existing = snap.data() as { role?: string; isSuspended?: boolean };
+        if (existing.role === 'admin' || adminFlag) userRole = 'admin';
+        isSuspended = Boolean(existing.isSuspended);
+        await updateDoc(userRef, {
           email,
-          createdAt: serverTimestamp(),
+          name,
+          avatarUrl,
+          updatedAt: serverTimestamp(),
         });
       }
-    } catch {
-      // Non-fatal if admin check differs
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
     }
-  }
 
-  const devRef = doc(db, 'developers', uid);
-  let developerUsername = slugify(githubSession?.login || email.split('@')[0] || `dev-${uid.slice(0, 6)}`, 64);
-  let githubConnected = Boolean(githubSession?.connected);
-  let githubLogin = githubSession?.login || null;
-  let githubProfileUrl = githubSession?.profileUrl || null;
+    if (adminFlag) {
+      const adminRef = doc(db, 'admins', uid);
+      try {
+        const adminSnap = await getDocFresh(adminRef);
+        if (!adminSnap.exists()) {
+          await setDoc(adminRef, {
+            uid,
+            email,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal if admin check differs
+      }
+    }
 
-  try {
-    const devSnap = await getDoc(devRef);
-    if (!devSnap.exists()) {
+    const devRef = doc(db, 'developers', uid);
+    let developerUsername = slugify(effectiveGitHub?.login || email.split('@')[0] || `dev-${uid.slice(0, 6)}`, 64);
+    let githubConnected = Boolean(effectiveGitHub?.connected);
+    let githubLogin = effectiveGitHub?.login || null;
+    let githubProfileUrl = effectiveGitHub?.profileUrl || null;
+
+    const createDeveloperDoc = async () => {
       await setDoc(devRef, {
         uid,
         username: developerUsername,
         displayName: truncate(name || developerUsername, 100),
-        bio: truncate(githubSession?.bio || '', 600),
+        bio: truncate(effectiveGitHub?.bio || '', 600),
         websiteUrl: truncate(githubProfileUrl || '', 300),
         avatarUrl,
         githubConnected,
@@ -377,56 +438,89 @@ export async function syncFirebaseUserToFirestore(
         githubProfileUrl: truncate(githubProfileUrl || '', 300),
         isVerified: false,
         isFeatured: false,
+        showOnHome: false,
         isSuspended: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
-      const devData = devSnap.data() as {
-        username?: string;
-        githubConnected?: boolean;
-        githubLogin?: string;
-        githubProfileUrl?: string;
-        isSuspended?: boolean;
-      };
+    };
+
+    const reconcileExistingDeveloper = async (devData: {
+      username?: string;
+      githubConnected?: boolean;
+      githubLogin?: string;
+      githubProfileUrl?: string;
+      isSuspended?: boolean;
+    }) => {
       developerUsername = devData.username || developerUsername;
       if (devData.isSuspended) isSuspended = true;
 
-      if (githubSession?.connected && (!devData.githubConnected || devData.githubLogin !== githubSession.login)) {
+      if (effectiveGitHub?.connected && (!devData.githubConnected || devData.githubLogin !== effectiveGitHub.login)) {
         await updateDoc(devRef, {
           githubConnected: true,
-          githubLogin: truncate(githubSession.login || '', 100),
-          githubProfileUrl: truncate(githubSession.profileUrl || '', 300),
-          avatarUrl: avatarUrl || truncate(githubSession.avatarUrl || '', 500),
+          githubLogin: truncate(effectiveGitHub.login || '', 100),
+          githubProfileUrl: truncate(effectiveGitHub.profileUrl || '', 300),
+          avatarUrl: avatarUrl || truncate(effectiveGitHub.avatarUrl || '', 500),
           updatedAt: serverTimestamp(),
         });
         githubConnected = true;
-        githubLogin = githubSession.login;
-        githubProfileUrl = githubSession.profileUrl;
+        githubLogin = effectiveGitHub.login;
+        githubProfileUrl = effectiveGitHub.profileUrl;
       } else {
-        githubConnected = Boolean(githubSession?.connected || devData.githubConnected);
-        githubLogin = githubSession?.login || devData.githubLogin || null;
-        githubProfileUrl = githubSession?.profileUrl || devData.githubProfileUrl || null;
+        githubConnected = Boolean(effectiveGitHub?.connected || devData.githubConnected);
+        githubLogin = effectiveGitHub?.login || devData.githubLogin || null;
+        githubProfileUrl = effectiveGitHub?.profileUrl || devData.githubProfileUrl || null;
       }
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `developers/${uid}`);
-  }
+    };
 
-  return {
-    uid,
-    email,
-    name,
-    avatarUrl,
-    role: userRole,
-    isSuspended,
-    developerUsername,
-    githubConnected,
-    githubLogin,
-    githubAvatarUrl: githubSession?.avatarUrl || avatarUrl || null,
-    githubProfileUrl,
-    firebaseSignedIn: true,
-  };
+    try {
+      const devSnap = await getDocFresh(devRef);
+      if (!devSnap.exists()) {
+        try {
+          await createDeveloperDoc();
+        } catch (createErr) {
+          const retryDevSnap = await getDocFresh(devRef);
+          if (!retryDevSnap.exists()) throw createErr;
+          await reconcileExistingDeveloper(
+            retryDevSnap.data() as {
+              username?: string;
+              githubConnected?: boolean;
+              githubLogin?: string;
+              githubProfileUrl?: string;
+              isSuspended?: boolean;
+            }
+          );
+        }
+      } else {
+        await reconcileExistingDeveloper(
+          devSnap.data() as {
+            username?: string;
+            githubConnected?: boolean;
+            githubLogin?: string;
+            githubProfileUrl?: string;
+            isSuspended?: boolean;
+          }
+        );
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `developers/${uid}`);
+    }
+
+    return {
+      uid,
+      email,
+      name,
+      avatarUrl,
+      role: userRole,
+      isSuspended,
+      developerUsername,
+      githubConnected,
+      githubLogin,
+      githubAvatarUrl: effectiveGitHub?.avatarUrl || avatarUrl || null,
+      githubProfileUrl,
+      firebaseSignedIn: true,
+    };
+  });
 }
 
 export async function linkGitHubToDeveloperProfile(
@@ -517,6 +611,7 @@ export async function fetchHomeCatalog() {
     .sort((a, b) => (a.featured?.position ?? 99) - (b.featured?.position ?? 99));
 
   const featuredDevelopers = devSnap.docs
+    .filter((d) => Boolean((d.data() as { showOnHome?: boolean }).showOnHome))
     .map((d) => {
       const data = d.data() as {
         username: string;
@@ -787,12 +882,20 @@ export async function fetchPublicAppBySlug(slug: string): Promise<AppDetailData 
       fetchAppMediaScreenshots(appDoc.id, Array.isArray(raw.screenshots) ? raw.screenshots : []),
     ]);
 
-    const visibleReleases = allReleases.filter((r) => r.isEnabled !== false);
+    const showRepoPublicly = raw.showRepoPublicly !== false;
+    const visibleReleases = allReleases
+      .filter((r) => r.isEnabled !== false)
+      .map((r) => (showRepoPublicly ? r : { ...r, githubReleaseUrl: '' }));
+    const publicWebsiteUrl =
+      !showRepoPublicly && raw.websiteUrl && raw.websiteUrl === raw.repoHtmlUrl
+        ? ''
+        : raw.websiteUrl || '';
 
     return {
       ...base,
+      showRepoPublicly,
       fullDescription: raw.fullDescription || raw.shortDescription,
-      websiteUrl: raw.websiteUrl || '',
+      websiteUrl: publicWebsiteUrl,
       privacyPolicyUrl: raw.privacyPolicyUrl || '',
       supportUrl: raw.supportUrl || '',
       developer: {
@@ -804,15 +907,16 @@ export async function fetchPublicAppBySlug(slug: string): Promise<AppDetailData 
         avatarUrl: raw.developerAvatarUrl,
         isVerified: Boolean(raw.developerIsVerified),
       },
-      repository: raw.repoFullName
-        ? {
-            fullName: raw.repoFullName,
-            htmlUrl: raw.repoHtmlUrl,
-            stargazersCount: Number(raw.repoStargazersCount || 0),
-            defaultBranch: raw.repoDefaultBranch || 'main',
-            lastSyncedAt: timestampToIso(raw.lastSyncedAt),
-          }
-        : null,
+      repository:
+        showRepoPublicly && raw.repoFullName
+          ? {
+              fullName: raw.repoFullName,
+              htmlUrl: raw.repoHtmlUrl,
+              stargazersCount: Number(raw.repoStargazersCount || 0),
+              defaultBranch: raw.repoDefaultBranch || 'main',
+              lastSyncedAt: timestampToIso(raw.lastSyncedAt),
+            }
+          : null,
       screenshots,
       releases: visibleReleases,
     };
@@ -986,6 +1090,7 @@ export async function fetchDeveloperDashboardData(uid: string) {
           githubLogin: string;
           githubProfileUrl: string;
           isVerified: boolean;
+          showOnHome?: boolean;
           createdAt: unknown;
         })
       : null;
@@ -1030,6 +1135,7 @@ export async function fetchDeveloperDashboardData(uid: string) {
             bio: devData.bio || '',
             websiteUrl: devData.websiteUrl || '',
             isVerified: Boolean(devData.isVerified),
+            showOnHome: Boolean(devData.showOnHome),
             githubConnected: Boolean(devData.githubConnected),
             githubLogin: devData.githubLogin || '',
             githubProfileUrl: devData.githubProfileUrl || '',
@@ -1070,6 +1176,7 @@ export async function updateDeveloperProfileDoc(
     displayName: string;
     bio: string;
     websiteUrl: string;
+    showOnHome?: boolean;
   }
 ) {
   try {
@@ -1077,6 +1184,7 @@ export async function updateDeveloperProfileDoc(
       displayName: truncate(updates.displayName, 100) || 'Developer',
       bio: truncate(updates.bio, 600),
       websiteUrl: truncate(updates.websiteUrl, 300),
+      ...(typeof updates.showOnHome === 'boolean' ? { showOnHome: updates.showOnHome } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1101,12 +1209,14 @@ export async function createAppWithSyncedReleases(params: {
   supportUrl: string;
   iconUrl: string;
   screenshots: Array<{ imageUrl: string; caption?: string }>;
+  showRepoPublicly?: boolean;
   publish: boolean;
 }): Promise<{ id: string; slug: string }> {
   const { ownerUid, repository, releases } = params;
+  const showRepoPublicly = params.showRepoPublicly !== false;
   const devSnap = await getDoc(doc(db, 'developers', ownerUid));
   if (!devSnap.exists()) {
-    throw new Error('Developer profile not initialized yet. Please sign in with Google again.');
+    throw new Error('Developer profile not initialized yet. Please sign in with Google or GitHub again.');
   }
   const devData = devSnap.data() as {
     username: string;
@@ -1140,6 +1250,9 @@ export async function createAppWithSyncedReleases(params: {
   const sanitizedShots = sanitizeScreenshots(params.screenshots);
   const cleanIconUrl = sanitizeImageRef(params.iconUrl, 24000);
 
+  const rawWebsite = truncate(params.websiteUrl, 300);
+  const finalWebsite = showRepoPublicly ? rawWebsite || truncate(repository.htmlUrl, 300) : rawWebsite === repository.htmlUrl ? '' : rawWebsite;
+
   const appDocPayload = {
     ownerUid,
     developerUsername: truncate(devData.username, 64),
@@ -1154,10 +1267,10 @@ export async function createAppWithSyncedReleases(params: {
     shortDescription:
       truncate(params.shortDescription, 220) ||
       truncate(repository.description, 220) ||
-      'Android application on GitHub Releases',
+      'Android application on APKHub',
     fullDescription: truncate(params.fullDescription || params.shortDescription, 8000),
     iconUrl: cleanIconUrl,
-    websiteUrl: truncate(params.websiteUrl || repository.htmlUrl, 300),
+    websiteUrl: finalWebsite,
     privacyPolicyUrl: truncate(params.privacyPolicyUrl, 300),
     supportUrl: truncate(params.supportUrl, 300),
     status: params.publish ? 'published' : 'draft',
@@ -1167,6 +1280,7 @@ export async function createAppWithSyncedReleases(params: {
     githubConnected: true,
     repositoryVerified: nonDraftReleases.length > 0,
     platformReviewed: false,
+    showRepoPublicly,
     repoId: Number(repository.id || 0),
     repoFullName: truncate(repository.fullName, 200),
     repoHtmlUrl: truncate(repository.htmlUrl, 300),
@@ -1282,6 +1396,7 @@ export async function fetchManagedAppDetail(appId: string) {
         privacyPolicyUrl: raw.privacyPolicyUrl,
         supportUrl: raw.supportUrl,
         status: raw.status,
+        showRepoPublicly: raw.showRepoPublicly !== false,
         isDemo: Boolean(raw.isDemo),
         latestVersionName: raw.latestVersionName,
       },
@@ -1564,6 +1679,7 @@ export async function updateAppListingSettings(
     fullDescription: string;
     iconUrl?: string;
     screenshots?: Array<{ imageUrl: string; caption?: string }>;
+    showRepoPublicly?: boolean;
     status: 'draft' | 'published';
   }
 ) {
@@ -1575,6 +1691,9 @@ export async function updateAppListingSettings(
       status: updates.status === 'published' ? 'published' : 'draft',
       updatedAt: serverTimestamp(),
     };
+    if (typeof updates.showRepoPublicly === 'boolean') {
+      payload.showRepoPublicly = updates.showRepoPublicly;
+    }
     if (typeof updates.packageName === 'string') {
       payload.packageName = truncate(updates.packageName, 150);
     }

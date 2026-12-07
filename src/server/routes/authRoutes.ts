@@ -249,7 +249,7 @@ export async function handleGitHubOAuthCallback(req: Request, res: Response) {
       sealedToken: sealedToken || null,
       error: ok ? null : safeMsg,
     };
-    const fallbackPath = ok ? '/login?ghConnected=1' : `/login?authError=${encodeURIComponent(safeMsg)}`;
+    const fallbackPath = ok ? '/dashboard?ghConnected=1' : `/login?authError=${encodeURIComponent(safeMsg)}`;
 
     res.status(ok ? 200 : 400).send(`<!doctype html>
 <html>

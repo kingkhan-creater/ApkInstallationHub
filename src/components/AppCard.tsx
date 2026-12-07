@@ -6,11 +6,13 @@ import { AppIcon } from './AppVisuals.tsx';
 export function AppCard({ app }: { app: AppCardItem }) {
   const verificationLabel = app.verification.platformReviewed
     ? 'Platform Reviewed'
-    : app.verification.repositoryVerified
-      ? 'Repository Verified'
-      : app.verification.githubConnected
-        ? 'GitHub Connected'
-        : 'Unverified';
+    : app.showRepoPublicly === false
+      ? 'Publisher Verified'
+      : app.verification.repositoryVerified
+        ? 'Repository Verified'
+        : app.verification.githubConnected
+          ? 'GitHub Connected'
+          : 'Unverified';
 
   return (
     <article className="group rounded-2xl border border-slate-200 bg-white p-5 transition-colors hover:border-slate-300 flex flex-col justify-between gap-4">

@@ -10,8 +10,6 @@ export function ContinueWithGitHubScreen() {
   const {
     user,
     loading,
-    githubOAuthConfigured,
-    githubCallbackUrl,
     authError,
     loginWithGoogle,
     loginWithGitHubPopup,
@@ -23,14 +21,14 @@ export function ContinueWithGitHubScreen() {
   const [patOpen, setPatOpen] = useState(false);
   const [submittingPat, setSubmittingPat] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [ghSuccessBanner, setGhSuccessBanner] = useState(false);
+  const [redirectAfterAuth, setRedirectAfterAuth] = useState(false);
 
   useEffect(() => {
     const queryErr = searchParams.get('authError');
     const ghConnected = searchParams.get('ghConnected');
     if (queryErr || ghConnected) {
       if (queryErr) setLocalError(queryErr);
-      if (ghConnected) setGhSuccessBanner(true);
+      if (ghConnected) setRedirectAfterAuth(true);
       const next = new URLSearchParams(searchParams);
       next.delete('authError');
       next.delete('ghConnected');
@@ -38,20 +36,28 @@ export function ContinueWithGitHubScreen() {
     }
   }, [searchParams, setSearchParams]);
 
-  // Once signed into both Google + GitHub after redirect, move smoothly to dashboard
+  // Move smoothly to Developer Console once either GitHub or Google login completes
   useEffect(() => {
-    if (ghSuccessBanner && user?.firebaseSignedIn) {
-      navigate('/dashboard');
+    if (redirectAfterAuth && user && (user.firebaseSignedIn || user.githubConnected)) {
+      navigate('/dashboard', { replace: true });
     }
-  }, [ghSuccessBanner, user?.firebaseSignedIn, navigate]);
+  }, [redirectAfterAuth, user, navigate]);
 
   const handleGoogleLogin = async () => {
     clearAuthError();
     setLocalError(null);
+    setRedirectAfterAuth(true);
     const loggedIn = await loginWithGoogle();
     if (loggedIn?.firebaseSignedIn) {
-      navigate('/dashboard');
+      navigate('/dashboard', { replace: true });
     }
+  };
+
+  const handleGitHubOAuth = async () => {
+    clearAuthError();
+    setLocalError(null);
+    setRedirectAfterAuth(true);
+    await loginWithGitHubPopup();
   };
 
   const handlePatSubmit = async (e: React.FormEvent) => {
@@ -61,10 +67,8 @@ export function ContinueWithGitHubScreen() {
     try {
       const updated = await connectGitHubPat(patInput.trim());
       setPatInput('');
-      if (updated.firebaseSignedIn) {
-        navigate('/dashboard');
-      } else {
-        setGhSuccessBanner(true);
+      if (updated.githubConnected || updated.firebaseSignedIn) {
+        navigate('/dashboard', { replace: true });
       }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "We couldn't connect your GitHub account. Please try again.");
@@ -77,7 +81,7 @@ export function ContinueWithGitHubScreen() {
     <div className="max-w-xl mx-auto px-4 sm:px-6 py-12">
       <SeoHead
         title="Continue with GitHub — APKHub Developer Sign In"
-        description="Connect your GitHub account and Google Developer account to publish Android apps on APKHub."
+        description="Connect your GitHub account or Google Developer account to publish Android apps on APKHub."
         canonicalPath="/login"
       />
 
@@ -87,7 +91,7 @@ export function ContinueWithGitHubScreen() {
             Developer Sign In
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-            Sign in with Google for your APKHub Developer Console &amp; Firestore account, and connect GitHub to sync APK releases from your repositories.
+            Sign in with Google or GitHub to open the APKHub Developer Console and manage APK releases from your repositories.
           </p>
         </div>
 
@@ -101,7 +105,7 @@ export function ContinueWithGitHubScreen() {
               <div className="text-xs text-slate-600 mt-0.5">
                 {user.githubConnected
                   ? `GitHub connected (@${user.githubLogin})`
-                  : 'GitHub not yet linked — connect below to browse your private/public repos'}
+                  : 'GitHub not yet linked — connect below or anytime from Console'}
               </div>
             </div>
             <Link
@@ -114,14 +118,22 @@ export function ContinueWithGitHubScreen() {
         )}
 
         {user && !user.firebaseSignedIn && user.githubConnected && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2">
-            <div className="font-semibold text-sm text-amber-950 flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-              GitHub connected as @{user.githubLogin}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex items-center justify-between gap-4">
+            <div className="text-sm">
+              <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                Signed in with GitHub (@{user.githubLogin})
+              </div>
+              <div className="text-xs text-slate-600 mt-0.5">
+                Your Developer Console is ready. Google verification is only needed later if saving to Firestore.
+              </div>
             </div>
-            <p className="text-xs text-amber-900 leading-relaxed">
-              Click <strong>Continue with Google Account</strong> below to finish verifying your developer account in Firestore so you can save and publish apps.
-            </p>
+            <Link
+              to="/dashboard"
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 whitespace-nowrap"
+            >
+              Open Console
+            </Link>
           </div>
         )}
 
@@ -144,7 +156,7 @@ export function ContinueWithGitHubScreen() {
           <button
             type="button"
             disabled={loading}
-            onClick={loginWithGitHubPopup}
+            onClick={handleGitHubOAuth}
             className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors inline-flex items-center justify-center gap-2.5 disabled:opacity-60"
           >
             <Github className="w-5 h-5" />
@@ -187,18 +199,6 @@ export function ContinueWithGitHubScreen() {
             </form>
           )}
         </div>
-
-        {!githubOAuthConfigured && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 space-y-1.5">
-            <div className="font-semibold text-slate-900">GitHub OAuth App Configuration</div>
-            <p>
-              To enable the one-click GitHub OAuth flow, configure <code className="font-mono">GITHUB_CLIENT_ID</code> and <code className="font-mono">GITHUB_CLIENT_SECRET</code> with callback URL:
-            </p>
-            <code className="block font-mono text-[11px] bg-white border border-slate-200 rounded-lg p-2 break-all select-all">
-              {githubCallbackUrl || `${window.location.origin}/auth/github/callback`}
-            </code>
-          </div>
-        )}
       </div>
     </div>
   );

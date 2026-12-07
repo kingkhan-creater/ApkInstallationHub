@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, Search, ShieldCheck, Terminal } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Github, Search, ShieldCheck } from 'lucide-react';
 import { fetchHomeCatalog } from '../../lib/firestoreStore.ts';
 import type { AppCardItem, Category } from '../../types/apkhub.ts';
 import { AppCard } from '../../components/AppCard.tsx';
@@ -166,6 +166,38 @@ export function HomeScreen() {
         </div>
       </section>
 
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-8">
+        <section className="rounded-2xl border border-slate-200 bg-gradient-to-r from-white via-emerald-50/40 to-slate-50 p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+          <div className="max-w-xl">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700 mb-2">
+              <Github className="w-4 h-4 shrink-0" />
+              <span>For Independent Android Developers</span>
+            </div>
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+              Publish straight from your GitHub Releases
+            </h2>
+            <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+              Keep full ownership of your signing keys and APK binaries. Connect your repository, verify your releases, and share a fast install page with users.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3 shrink-0">
+            <Link
+              to="/login"
+              className="px-5 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Github className="w-4 h-4 shrink-0" />
+              Continue with GitHub
+            </Link>
+            <Link
+              to="/dashboard/apps/new"
+              className="px-5 py-3 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              Add an App
+            </Link>
+          </div>
+        </section>
+      </div>
+
       {loading && <LoadingState message="Loading curated apps..." />}
       {!loading && error && <ErrorState message={error} onRetry={loadHome} />}
 
@@ -298,34 +330,6 @@ export function HomeScreen() {
             </section>
           )}
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-            <div className="max-w-xl">
-              <div className="inline-flex items-center gap-2 text-xs font-medium text-emerald-700 mb-2">
-                <Terminal className="w-4 h-4" />
-                <span>For Independent Android Engineers</span>
-              </div>
-              <h2 className="font-display text-2xl font-bold text-slate-900">
-                Publish straight from your GitHub Releases
-              </h2>
-              <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-                Keep full ownership of your signing keys and APK binaries. Connect your repository, verify your releases, and share a fast install page with users.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-3 shrink-0">
-              <Link
-                to="/login"
-                className="px-5 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap"
-              >
-                Continue with GitHub
-              </Link>
-              <Link
-                to="/dashboard/apps/new"
-                className="px-5 py-3 rounded-xl border border-slate-300 text-slate-900 text-sm font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
-              >
-                Add an App
-              </Link>
-            </div>
-          </section>
         </div>
       )}
     </div>

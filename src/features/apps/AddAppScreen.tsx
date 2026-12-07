@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -39,6 +39,8 @@ const STEPS = [
 export function AddAppScreen() {
   const { user, loading: authLoading, loginWithGoogle, loginWithGitHubPopup } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const autoInspectedRepoRef = useRef<string | null>(null);
 
   const [step, setStep] = useState(0);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -64,6 +66,7 @@ export function AddAppScreen() {
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [privacyPolicyUrl, setPrivacyPolicyUrl] = useState('');
   const [supportUrl, setSupportUrl] = useState('');
+  const [showRepoPublicly, setShowRepoPublicly] = useState(true);
 
   // Step 4: Media (supports both device upload & URL)
   const [iconUrl, setIconUrl] = useState('');
@@ -95,6 +98,20 @@ export function AddAppScreen() {
       .catch(() => {})
       .finally(() => setReposLoading(false));
   }, [user?.githubConnected]);
+
+  useEffect(() => {
+    const prefillRepo = searchParams.get('repo')?.trim();
+    if (
+      prefillRepo &&
+      user?.githubConnected &&
+      autoInspectedRepoRef.current !== prefillRepo
+    ) {
+      autoInspectedRepoRef.current = prefillRepo;
+      setRepoInput(prefillRepo);
+      void handleInspectRepo(prefillRepo);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, user?.githubConnected]);
 
   const handleInspectRepo = async (fullName: string) => {
     const cleaned = fullName.trim();
@@ -260,6 +277,7 @@ export function AddAppScreen() {
         supportUrl,
         iconUrl,
         screenshots: validScreenshots,
+        showRepoPublicly,
         publish: publishMode === 'published',
       });
 
@@ -688,6 +706,29 @@ export function AddAppScreen() {
               </div>
             </div>
 
+            <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showRepoPublicly}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setShowRepoPublicly(next);
+                  if (!next && selectedRepo && websiteUrl === selectedRepo.htmlUrl) {
+                    setWebsiteUrl('');
+                  }
+                }}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-700"
+              />
+              <span className="text-xs leading-relaxed">
+                <span className="block font-semibold text-slate-900">
+                  Show GitHub repository publicly on app page
+                </span>
+                <span className="text-slate-500">
+                  Turn this OFF if you want your repository hidden from users—visitors will only see your app info and download the APK.
+                </span>
+              </span>
+            </label>
+
             <div className="flex justify-between pt-2">
               <button
                 type="button"
@@ -899,8 +940,9 @@ export function AddAppScreen() {
                   <h3 className="font-display text-xl font-bold text-slate-900">{name}</h3>
                   <p className="text-sm text-slate-600 mt-1">{shortDescription}</p>
                   <div className="text-xs font-mono text-slate-500 mt-2">
-                    {packageName.trim() ? `${packageName.trim()} · ` : ''}
-                    {selectedRepo?.fullName}
+                    {packageName.trim() ? `${packageName.trim()}` : ''}
+                    {packageName.trim() && showRepoPublicly && selectedRepo?.fullName ? ' · ' : ''}
+                    {showRepoPublicly ? selectedRepo?.fullName : 'GitHub repository hidden from public users'}
                   </div>
                 </div>
               </div>
