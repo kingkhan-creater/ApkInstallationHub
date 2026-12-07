@@ -849,7 +849,16 @@ var CURATED_FDROID_PACKAGES = [
   }
 ];
 var searchCache = /* @__PURE__ */ new Map();
+var browseCache = /* @__PURE__ */ new Map();
 var packageCache = /* @__PURE__ */ new Map();
+var APKHUB_CATEGORY_TO_FDROID_SLUGS = {
+  "developer-tools": { slugs: ["development", "code-forge"], categoryName: "Developer Tools" },
+  productivity: { slugs: ["note", "task", "writing"], categoryName: "Productivity" },
+  utilities: { slugs: ["system", "file-manager", "calculator"], categoryName: "Utilities" },
+  media: { slugs: ["multimedia", "gallery", "local-media-player"], categoryName: "Media & Audio" },
+  "security-privacy": { slugs: ["security", "password-2fa", "vpn-proxy"], categoryName: "Security & Privacy" },
+  "open-source-games": { slugs: ["casual-game", "puzzle-game", "action-game"], categoryName: "Open Source Games" }
+};
 function isValidFDroidPackageName(packageName) {
   const cleaned = String(packageName || "").trim();
   return cleaned.length >= 3 && cleaned.length <= 150 && PACKAGE_NAME_RE.test(cleaned);
@@ -883,6 +892,9 @@ function androidVersionToSdk(versionStr) {
 function normalizeFDroidAssetUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return "";
+  if (trimmed.startsWith("/")) {
+    return `https://f-droid.org${trimmed}`;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return "";
@@ -891,6 +903,32 @@ function normalizeFDroidAssetUrl(rawUrl) {
   } catch {
     return "";
   }
+}
+function parseFDroidDirectoryHtml(html, defaultCategoryName = "Open Source") {
+  const blocks = String(html || "").split(/<a class="package-header"/).slice(1);
+  const items = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const block of blocks) {
+    const pkgMatch = block.match(/href="\/en\/packages\/([a-zA-Z0-9_.]+)\/"/);
+    const packageName = pkgMatch?.[1] || "";
+    if (!isValidFDroidPackageName(packageName) || seen.has(packageName)) continue;
+    seen.add(packageName);
+    const iconMatch = block.match(/<img class="package-icon"[^>]*src="([^"]+)"/);
+    const nameMatch = block.match(/<h4 class="package-name"[^>]*>([\s\S]*?)<\/h4>/);
+    const summaryMatch = block.match(/<span class="package-summary"[^>]*>([\s\S]*?)<\/span>/);
+    const iconUrl = normalizeFDroidAssetUrl(iconMatch?.[1] || "");
+    const name = htmlToPlainText(nameMatch?.[1] || "") || packageName;
+    const summary = htmlToPlainText(summaryMatch?.[1] || "") || "Open-source Android app on F-Droid";
+    items.push({
+      packageName,
+      name,
+      summary,
+      iconUrl,
+      fdroidUrl: `https://f-droid.org/en/packages/${packageName}/`,
+      categoryName: defaultCategoryName
+    });
+  }
+  return items;
 }
 function parseFDroidSearchResponse(payload) {
   const rawApps = payload && typeof payload === "object" && Array.isArray(payload.apps) ? payload.apps : [];
@@ -910,9 +948,10 @@ function parseFDroidSearchResponse(payload) {
       name: decodeHtmlEntities(typeof row.name === "string" ? row.name.trim() : packageName) || packageName,
       summary: decodeHtmlEntities(typeof row.summary === "string" ? row.summary.trim() : "") || "Open-source Android app on F-Droid",
       iconUrl,
-      fdroidUrl: `https://f-droid.org/en/packages/${packageName}/`
+      fdroidUrl: `https://f-droid.org/en/packages/${packageName}/`,
+      categoryName: "Open Source"
     });
-    if (items.length >= 24) break;
+    if (items.length >= 40) break;
   }
   return items;
 }
@@ -1030,7 +1069,7 @@ async function getFeaturedFDroidApps() {
 async function searchFDroidApps(rawQuery) {
   const query = String(rawQuery || "").trim();
   if (!query) {
-    return getFeaturedFDroidApps();
+    return browseFDroidApps();
   }
   const cacheKey = query.toLowerCase();
   const cached = searchCache.get(cacheKey);
@@ -1058,6 +1097,70 @@ async function searchFDroidApps(rawQuery) {
   } catch (err) {
     if (err instanceof FDroidApiError) throw err;
     throw new FDroidApiError("Unable to reach F-Droid search catalog right now.", 502);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function browseFDroidApps(categorySlug) {
+  const cleanCat = String(categorySlug || "").trim().toLowerCase();
+  const cacheKey = cleanCat || "__all__";
+  const cached = browseCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  const mappedCat = cleanCat ? APKHUB_CATEGORY_TO_FDROID_SLUGS[cleanCat] : void 0;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1e4);
+  try {
+    const merged = [];
+    const seen = /* @__PURE__ */ new Set();
+    const addItems = (list) => {
+      for (const item of list) {
+        if (seen.has(item.packageName)) continue;
+        seen.add(item.packageName);
+        merged.push(item);
+      }
+    };
+    if (mappedCat) {
+      const matchingCurated = CURATED_FDROID_PACKAGES.filter((c) => c.categorySlug === cleanCat);
+      if (matchingCurated.length > 0) {
+        const featured = await getFeaturedFDroidApps().catch(() => []);
+        const curatedMap = new Map(featured.map((f) => [f.packageName, f]));
+        addItems(
+          matchingCurated.map((c) => curatedMap.get(c.packageName)).filter((x) => Boolean(x)).map((x) => ({ ...x, categoryName: mappedCat.categoryName }))
+        );
+      }
+      const pageResults = await Promise.all(
+        mappedCat.slugs.slice(0, 2).map(async (fdSlug) => {
+          const res = await fetch(`https://f-droid.org/en/categories/${encodeURIComponent(fdSlug)}/`, {
+            headers: { "User-Agent": "APKHub-FDroidCatalog/1.0", Accept: "text/html" },
+            signal: controller.signal
+          }).catch(() => null);
+          if (!res || !res.ok) return [];
+          const html = await res.text();
+          return parseFDroidDirectoryHtml(html, mappedCat.categoryName);
+        })
+      );
+      for (const list of pageResults) addItems(list);
+    } else if (!cleanCat) {
+      const [featured, dirRes] = await Promise.all([
+        getFeaturedFDroidApps().catch(() => []),
+        fetch("https://f-droid.org/en/packages/", {
+          headers: { "User-Agent": "APKHub-FDroidCatalog/1.0", Accept: "text/html" },
+          signal: controller.signal
+        }).catch(() => null)
+      ]);
+      addItems(featured);
+      if (dirRes && dirRes.ok) {
+        const html = await dirRes.text();
+        addItems(parseFDroidDirectoryHtml(html, "Open Source"));
+      }
+    }
+    browseCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, value: merged });
+    return merged;
+  } catch (err) {
+    if (err instanceof FDroidApiError) throw err;
+    throw new FDroidApiError("Unable to load F-Droid directory right now.", 502);
   } finally {
     clearTimeout(timeout);
   }
@@ -1132,6 +1235,19 @@ fdroidRoutes.get("/featured", fdroidRateLimiter, async (_req, res) => {
     }
     console.error("GET /api/fdroid/featured error:", error);
     return res.status(500).json({ error: "Unable to load featured F-Droid apps." });
+  }
+});
+fdroidRoutes.get("/browse", fdroidRateLimiter, async (req, res) => {
+  try {
+    const category = typeof req.query.category === "string" ? req.query.category.slice(0, 64) : "";
+    const apps = await browseFDroidApps(category);
+    return res.json({ apps, category: category.trim() });
+  } catch (error) {
+    if (error instanceof FDroidApiError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error("GET /api/fdroid/browse error:", error);
+    return res.status(500).json({ error: "Unable to browse F-Droid catalog." });
   }
 });
 fdroidRoutes.get("/search", fdroidRateLimiter, async (req, res) => {

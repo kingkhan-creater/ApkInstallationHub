@@ -315,12 +315,13 @@ service cloud.firestore {
           'key', 'platformName', 'allowPublicDemoApps', 'requireAdminReviewBeforePublish', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'key', 'platformName', 'allowPublicDemoApps', 'requireAdminReviewBeforePublish', 'updatedAt'
+          'key', 'platformName', 'allowPublicDemoApps', 'requireAdminReviewBeforePublish', 'showFDroidCatalog', 'updatedAt'
         ]) &&
         isValidString(data.key, 1, 64) &&
         isValidString(data.platformName, 1, 64) &&
         data.allowPublicDemoApps is bool &&
         data.requireAdminReviewBeforePublish is bool &&
+        (!('showFDroidCatalog' in data) || data.showFDroidCatalog is bool) &&
         data.updatedAt is timestamp;
     }
 

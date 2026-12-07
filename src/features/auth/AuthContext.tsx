@@ -379,8 +379,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const activeFbUser = auth.currentUser;
-    if (activeFbUser) {
-      await linkGitHubToDeveloperProfile(activeFbUser.uid, res.github);
+    if (activeFbUser && activeFbUser.emailVerified) {
       const synced = await syncFirebaseUserToFirestore(activeFbUser, res.github);
       setUser(synced);
       return synced;
@@ -399,8 +398,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Ignore network errors
     }
     const activeFbUser = auth.currentUser;
-    if (activeFbUser) {
-      await unlinkGitHubFromDeveloperProfile(activeFbUser.uid);
+    if (activeFbUser && activeFbUser.emailVerified) {
+      try {
+        await unlinkGitHubFromDeveloperProfile(activeFbUser.uid);
+      } catch {
+        // Developer profile doc may not exist yet; sync below handles creation
+      }
       const synced = await syncFirebaseUserToFirestore(activeFbUser, EMPTY_GITHUB);
       setUser(synced);
     } else {

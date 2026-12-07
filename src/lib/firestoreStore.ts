@@ -593,25 +593,74 @@ async function fetchPublishedAppsBounded(maxItems = 100): Promise<AppCardItem[]>
   }
 }
 
+export interface PlatformSettingsState {
+  platformName: string;
+  allowPublicDemoApps: boolean;
+  requireAdminReviewBeforePublish: boolean;
+  showFDroidCatalog: boolean;
+}
+
+const DEFAULT_PLATFORM_SETTINGS: PlatformSettingsState = {
+  platformName: 'APKHub',
+  allowPublicDemoApps: true,
+  requireAdminReviewBeforePublish: false,
+  showFDroidCatalog: true,
+};
+
+export async function fetchPublicPlatformSettings(): Promise<PlatformSettingsState> {
+  try {
+    const snap = await getDoc(doc(db, 'platformSettings', 'global'));
+    if (!snap.exists()) return { ...DEFAULT_PLATFORM_SETTINGS };
+    const data = snap.data() as Partial<PlatformSettingsState>;
+    return {
+      platformName: data.platformName || 'APKHub',
+      allowPublicDemoApps: data.allowPublicDemoApps ?? true,
+      requireAdminReviewBeforePublish: data.requireAdminReviewBeforePublish ?? false,
+      showFDroidCatalog: data.showFDroidCatalog ?? true,
+    };
+  } catch {
+    return { ...DEFAULT_PLATFORM_SETTINGS };
+  }
+}
+
+function sortAppsWithDeveloperPriority(
+  items: AppCardItem[],
+  compareFn: (a: AppCardItem, b: AppCardItem) => number
+): AppCardItem[] {
+  const developerApps = items.filter((a) => a.sourceType !== 'fdroid').sort(compareFn);
+  const fdroidApps = items.filter((a) => a.sourceType === 'fdroid').sort(compareFn);
+  return [...developerApps, ...fdroidApps];
+}
+
 export async function fetchHomeCatalog() {
-  const [categories, publishedApps, devSnap] = await Promise.all([
+  const [categories, publishedApps, devSnap, settings] = await Promise.all([
     fetchCategories(),
-    fetchPublishedAppsBounded(60),
+    fetchPublishedAppsBounded(80),
     getDocs(query(collection(db, 'developers'), where('isSuspended', '==', false), limit(30))).catch((error) =>
       handleFirestoreError(error, OperationType.LIST, 'developers')
     ),
+    fetchPublicPlatformSettings(),
   ]);
 
-  const byNewest = [...publishedApps].sort(
+  const visibleApps = publishedApps.filter((app) => {
+    if (!settings.allowPublicDemoApps && app.isDemo) return false;
+    if (!settings.showFDroidCatalog && app.sourceType === 'fdroid') return false;
+    return true;
+  });
+
+  const byNewest = sortAppsWithDeveloperPriority(
+    visibleApps,
     (a, b) => new Date(b.publishedAt || b.updatedAt).getTime() - new Date(a.publishedAt || a.updatedAt).getTime()
   );
-  const byUpdated = [...publishedApps].sort(
+  const byUpdated = sortAppsWithDeveloperPriority(
+    visibleApps,
     (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
   );
-  const byPopular = [...publishedApps].sort((a, b) => b.downloadCount - a.downloadCount);
-  const featured = publishedApps
-    .filter((a) => a.featured !== null)
-    .sort((a, b) => (a.featured?.position ?? 99) - (b.featured?.position ?? 99));
+  const byPopular = sortAppsWithDeveloperPriority(visibleApps, (a, b) => b.downloadCount - a.downloadCount);
+  const featured = sortAppsWithDeveloperPriority(
+    visibleApps.filter((a) => a.featured !== null),
+    (a, b) => (a.featured?.position ?? 99) - (b.featured?.position ?? 99)
+  );
 
   const featuredDevelopers = devSnap.docs
     .filter((d) => Boolean((d.data() as { showOnHome?: boolean }).showOnHome))
@@ -640,6 +689,7 @@ export async function fetchHomeCatalog() {
 
   return {
     categories,
+    showFDroidCatalog: settings.showFDroidCatalog,
     featured: featured.slice(0, 6),
     newReleases: byNewest.slice(0, 6),
     recentlyUpdated: byUpdated.slice(0, 6),
@@ -656,12 +706,17 @@ export async function searchPublishedApps(params: {
   page?: number;
   limitCount?: number;
 }) {
-  const all = await fetchPublishedAppsBounded(120);
+  const [all, settings] = await Promise.all([
+    fetchPublishedAppsBounded(140),
+    fetchPublicPlatformSettings(),
+  ]);
   const qLower = (params.q || '').trim().toLowerCase();
   const catSlug = (params.category || '').trim().toLowerCase();
   const tagSlug = (params.tag || '').trim().toLowerCase();
 
   let filtered = all.filter((app) => {
+    if (!settings.allowPublicDemoApps && app.isDemo) return false;
+    if (!settings.showFDroidCatalog && app.sourceType === 'fdroid') return false;
     if (catSlug && app.category?.slug.toLowerCase() !== catSlug) return false;
     if (tagSlug && !app.tags.some((t) => t.slug.toLowerCase() === tagSlug)) return false;
     if (qLower) {
@@ -682,11 +737,15 @@ export async function searchPublishedApps(params: {
   });
 
   if (params.sort === 'popular') {
-    filtered = filtered.sort((a, b) => b.downloadCount - a.downloadCount);
+    filtered = sortAppsWithDeveloperPriority(filtered, (a, b) => b.downloadCount - a.downloadCount);
   } else if (params.sort === 'updated') {
-    filtered = filtered.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    filtered = sortAppsWithDeveloperPriority(
+      filtered,
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
   } else {
-    filtered = filtered.sort(
+    filtered = sortAppsWithDeveloperPriority(
+      filtered,
       (a, b) => new Date(b.publishedAt || b.updatedAt).getTime() - new Date(a.publishedAt || a.updatedAt).getTime()
     );
   }
@@ -700,6 +759,7 @@ export async function searchPublishedApps(params: {
     apps: sliced,
     total: filtered.length,
     hasMore: start + sliced.length < filtered.length,
+    showFDroidCatalog: settings.showFDroidCatalog,
   };
 }
 
@@ -1845,11 +1905,13 @@ export async function fetchAdminDashboardData() {
           platformName?: string;
           allowPublicDemoApps?: boolean;
           requireAdminReviewBeforePublish?: boolean;
+          showFDroidCatalog?: boolean;
         })
       : {
           platformName: 'APKHub',
           allowPublicDemoApps: true,
           requireAdminReviewBeforePublish: false,
+          showFDroidCatalog: true,
         };
 
     return {
@@ -1865,7 +1927,12 @@ export async function fetchAdminDashboardData() {
       reports,
       categories,
       logs,
-      settings: settingsData,
+      settings: {
+        platformName: settingsData.platformName || 'APKHub',
+        allowPublicDemoApps: settingsData.allowPublicDemoApps ?? true,
+        requireAdminReviewBeforePublish: settingsData.requireAdminReviewBeforePublish ?? false,
+        showFDroidCatalog: settingsData.showFDroidCatalog ?? true,
+      },
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'admin');
@@ -1975,6 +2042,7 @@ export async function adminSavePlatformSettings(settings: {
   platformName: string;
   allowPublicDemoApps: boolean;
   requireAdminReviewBeforePublish: boolean;
+  showFDroidCatalog?: boolean;
 }) {
   try {
     await setDoc(doc(db, 'platformSettings', 'global'), {
@@ -1982,11 +2050,69 @@ export async function adminSavePlatformSettings(settings: {
       platformName: truncate(settings.platformName || 'APKHub', 64),
       allowPublicDemoApps: Boolean(settings.allowPublicDemoApps),
       requireAdminReviewBeforePublish: Boolean(settings.requireAdminReviewBeforePublish),
+      showFDroidCatalog: settings.showFDroidCatalog ?? true,
       updatedAt: serverTimestamp(),
     });
     await writeAuditLog('settings.update', 'platformSettings', 'global', 'Updated platform settings');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'platformSettings/global');
+  }
+}
+
+export async function adminSetFDroidCatalogEnabled(enabled: boolean): Promise<void> {
+  const current = await fetchPublicPlatformSettings();
+  await adminSavePlatformSettings({
+    ...current,
+    showFDroidCatalog: enabled,
+  });
+  await writeAuditLog(
+    'fdroid.toggle',
+    'platformSettings',
+    'global',
+    enabled ? 'Enabled F-Droid catalog visibility' : 'Disabled F-Droid catalog visibility'
+  );
+}
+
+export async function adminRemoveAllFDroidApps(): Promise<{ deletedCount: number }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isAdminEmail(auth.currentUser?.email)) {
+    throw new Error('Only administrators can remove F-Droid listings.');
+  }
+
+  try {
+    // 1) Immediately turn off live & directory F-Droid visibility for all visitors
+    await adminSetFDroidCatalogEnabled(false);
+
+    // 2) Delete any imported F-Droid app listings (plus their subcollections) from Firestore
+    const fdroidSnap = await getDocs(
+      query(collection(db, 'apps'), where('sourceType', '==', 'fdroid'), limit(150))
+    );
+
+    let deletedCount = 0;
+    for (const appDoc of fdroidSnap.docs) {
+      const appId = appDoc.id;
+      const [relSnap, assetSnap, mediaSnap] = await Promise.all([
+        getDocs(query(collection(db, 'apps', appId, 'releases'), limit(40))),
+        getDocs(query(collection(db, 'apps', appId, 'assets'), limit(80))),
+        getDocs(query(collection(db, 'apps', appId, 'media'), limit(16))),
+      ]);
+      for (const d of assetSnap.docs) await deleteDoc(doc(db, 'apps', appId, 'assets', d.id));
+      for (const d of relSnap.docs) await deleteDoc(doc(db, 'apps', appId, 'releases', d.id));
+      for (const d of mediaSnap.docs) await deleteDoc(doc(db, 'apps', appId, 'media', d.id));
+      await deleteDoc(doc(db, 'apps', appId));
+      deletedCount += 1;
+    }
+
+    await writeAuditLog(
+      'fdroid.remove_all',
+      'platform',
+      'fdroid',
+      `Disabled F-Droid catalog and removed ${deletedCount} imported F-Droid apps`
+    );
+
+    return { deletedCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'apps');
   }
 }
 

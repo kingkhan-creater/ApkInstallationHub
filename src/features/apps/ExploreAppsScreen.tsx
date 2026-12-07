@@ -20,6 +20,7 @@ export function ExploreAppsScreen() {
   const [queryInput, setQueryInput] = useState(searchParams.get('q') || '');
   const [categories, setCategories] = useState<Category[]>([]);
   const [allApps, setAllApps] = useState<AppCardItem[]>([]);
+  const [fdroidEnabled, setFdroidEnabled] = useState(true);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -44,29 +45,34 @@ export function ExploreAppsScreen() {
     setError(null);
     setVisibleCount(PAGE_SIZE);
     try {
-      const fdroidEndpoint = q.trim()
-        ? `/api/fdroid/search?q=${encodeURIComponent(q.trim())}`
-        : `/api/fdroid/browse${category ? `?category=${encodeURIComponent(category)}` : ''}`;
+      const dirResult = await searchPublishedApps({
+        q,
+        category,
+        tag,
+        sort,
+        page: 1,
+        limitCount: 100,
+      });
 
-      const [dirResult, fdroidResult] = await Promise.all([
-        searchPublishedApps({
-          q,
-          category,
-          tag,
-          sort,
-          page: 1,
-          limitCount: 100,
-        }),
-        tag
-          ? Promise.resolve({ apps: [] as FDroidSearchItem[] })
-          : fetch(fdroidEndpoint)
-              .then(async (res) => {
-                if (!res.ok) return { apps: [] as FDroidSearchItem[] };
-                return (await res.json()) as { apps?: FDroidSearchItem[] };
-              })
-              .catch(() => ({ apps: [] as FDroidSearchItem[] })),
-      ]);
+      const showFDroid = dirResult.showFDroidCatalog !== false;
+      setFdroidEnabled(showFDroid);
 
+      let fdroidResult: { apps?: FDroidSearchItem[] } = { apps: [] };
+      if (showFDroid && !tag) {
+        const fdroidEndpoint = q.trim()
+          ? `/api/fdroid/search?q=${encodeURIComponent(q.trim())}`
+          : `/api/fdroid/browse${category ? `?category=${encodeURIComponent(category)}` : ''}`;
+
+        fdroidResult = await fetch(fdroidEndpoint)
+          .then(async (res) => {
+            const ct = res.headers.get('content-type') || '';
+            if (!res.ok || !ct.includes('application/json')) return { apps: [] as FDroidSearchItem[] };
+            return (await res.json()) as { apps?: FDroidSearchItem[] };
+          })
+          .catch(() => ({ apps: [] as FDroidSearchItem[] }));
+      }
+
+      // Developer apps always stay strictly ahead of F-Droid apps
       const merged: AppCardItem[] = [];
       const seenPackages = new Set<string>();
 
@@ -75,11 +81,13 @@ export function ExploreAppsScreen() {
         merged.push(app);
       }
 
-      for (const item of fdroidResult.apps || []) {
-        const pkgKey = item.packageName.toLowerCase();
-        if (seenPackages.has(pkgKey)) continue;
-        seenPackages.add(pkgKey);
-        merged.push(fdroidItemToAppCard(item));
+      if (showFDroid) {
+        for (const item of fdroidResult.apps || []) {
+          const pkgKey = item.packageName.toLowerCase();
+          if (seenPackages.has(pkgKey)) continue;
+          seenPackages.add(pkgKey);
+          merged.push(fdroidItemToAppCard(item));
+        }
       }
 
       setAllApps(merged);
@@ -127,7 +135,10 @@ export function ExploreAppsScreen() {
             Explore Android Apps
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            {allApps.length.toLocaleString()} {allApps.length === 1 ? 'application' : 'applications'} from independent developers &amp; open-source catalogs
+            {allApps.length.toLocaleString()} {allApps.length === 1 ? 'application' : 'applications'}{' '}
+            {fdroidEnabled
+              ? 'from independent developers & open-source catalogs'
+              : 'from independent APKHub developers'}
           </p>
         </div>
 

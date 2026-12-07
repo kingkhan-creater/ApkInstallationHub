@@ -10,7 +10,7 @@ import {
   Github,
   ShieldCheck,
 } from 'lucide-react';
-import { adminImportFDroidApp } from '../../lib/firestoreStore.ts';
+import { adminImportFDroidApp, fetchPublicPlatformSettings } from '../../lib/firestoreStore.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import {
   formatBytes,
@@ -38,6 +38,7 @@ export function FDroidAppDetailScreen() {
   const [importing, setImporting] = useState(false);
   const [importedSlug, setImportedSlug] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [catalogDisabled, setCatalogDisabled] = useState(false);
 
   const loadPackage = useCallback(
     async (verifySha = false) => {
@@ -45,8 +46,14 @@ export function FDroidAppDetailScreen() {
       if (verifySha) setVerifyingSha(true);
       else setLoading(true);
       setNotFound(false);
+      setCatalogDisabled(false);
       setError(null);
       try {
+        const settings = await fetchPublicPlatformSettings();
+        if (!settings.showFDroidCatalog) {
+          setCatalogDisabled(true);
+          return;
+        }
         const res = await fetch(
           `/api/fdroid/package/${encodeURIComponent(packageName)}${verifySha ? '?verifySha=1' : ''}`
         );
@@ -54,9 +61,12 @@ export function FDroidAppDetailScreen() {
           setNotFound(true);
           return;
         }
-        const data = (await res.json()) as { package?: FDroidPackageDetail; error?: string };
-        if (!res.ok || !data.package) {
-          throw new Error(data.error || 'Unable to load F-Droid package details.');
+        const ct = res.headers.get('content-type') || '';
+        const data = ct.includes('application/json')
+          ? ((await res.json()) as { package?: FDroidPackageDetail; error?: string })
+          : null;
+        if (!res.ok || !data?.package) {
+          throw new Error(data?.error || 'Unable to load F-Droid package details.');
         }
         setPkg(data.package);
         if (!verifySha && data.package.releases.length > 0) {
@@ -124,6 +134,14 @@ export function FDroidAppDetailScreen() {
   };
 
   if (loading) return <LoadingState message="Loading F-Droid package details..." />;
+  if (catalogDisabled) {
+    return (
+      <NotFoundState
+        title="F-Droid catalog is turned off"
+        description="The administrator has disabled F-Droid open-source listings on APKHub."
+      />
+    );
+  }
   if (notFound) return <NotFoundState title="Open-source package not found on F-Droid" />;
   if (error) return <ErrorState message={error} onRetry={() => void loadPackage(false)} />;
   if (!pkg) return null;

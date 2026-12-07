@@ -20,8 +20,10 @@ import {
   adminDeleteCategory,
   adminImportFDroidApp,
   adminModerateAppDoc,
+  adminRemoveAllFDroidApps,
   adminSavePlatformSettings,
   adminSeedCatalog,
+  adminSetFDroidCatalogEnabled,
   adminToggleDeveloperFlag,
   fetchAdminDashboardData,
   sanitizeValidId,
@@ -90,14 +92,24 @@ export function AdminDashboardScreen() {
   const [platformName, setPlatformName] = useState('APKHub');
   const [allowPublicDemoApps, setAllowPublicDemoApps] = useState(true);
   const [requireAdminReviewBeforePublish, setRequireAdminReviewBeforePublish] = useState(false);
+  const [showFDroidCatalog, setShowFDroidCatalog] = useState(true);
   const [apps, setApps] = useState<
-    Array<{ id: string; name: string; slug: string; status: string; latestVersionName: string; featured: { label: string } | null }>
+    Array<{
+      id: string;
+      name: string;
+      slug: string;
+      status: string;
+      sourceType?: string;
+      latestVersionName: string;
+      featured: { label: string } | null;
+    }>
   >([]);
 
   const [newCatName, setNewCatName] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
   const [loading, setLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
+  const [removingFDroid, setRemovingFDroid] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -123,6 +135,7 @@ export function AdminDashboardScreen() {
       setPlatformName(res.settings.platformName || 'APKHub');
       setAllowPublicDemoApps(res.settings.allowPublicDemoApps ?? true);
       setRequireAdminReviewBeforePublish(res.settings.requireAdminReviewBeforePublish ?? false);
+      setShowFDroidCatalog(res.settings.showFDroidCatalog ?? true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load admin console.');
     } finally {
@@ -182,10 +195,45 @@ export function AdminDashboardScreen() {
         platformName,
         allowPublicDemoApps,
         requireAdminReviewBeforePublish,
+        showFDroidCatalog,
       });
       setStatusMessage('Platform settings saved to Firestore.');
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Failed to save settings.');
+    }
+  };
+
+  const handleRemoveAllFDroid = async () => {
+    setRemovingFDroid(true);
+    setStatusMessage(null);
+    try {
+      const result = await adminRemoveAllFDroidApps();
+      setShowFDroidCatalog(false);
+      setStatusMessage(
+        result.deletedCount > 0
+          ? `F-Droid catalog turned off and ${result.deletedCount} imported F-Droid app(s) removed from APKHub.`
+          : 'F-Droid catalog turned off. Users now only see APKHub developer apps.'
+      );
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to remove F-Droid apps.');
+    } finally {
+      setRemovingFDroid(false);
+    }
+  };
+
+  const handleEnableFDroidCatalog = async () => {
+    setRemovingFDroid(true);
+    setStatusMessage(null);
+    try {
+      await adminSetFDroidCatalogEnabled(true);
+      setShowFDroidCatalog(true);
+      setStatusMessage('F-Droid catalog re-enabled (APKHub developer apps still appear first).');
+      await loadData();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to enable F-Droid catalog.');
+    } finally {
+      setRemovingFDroid(false);
     }
   };
 
@@ -211,8 +259,11 @@ export function AdminDashboardScreen() {
         ? `/api/fdroid/search?q=${encodeURIComponent(searchTerm.trim())}`
         : `/api/fdroid/browse${catSlug ? `?category=${encodeURIComponent(catSlug)}` : ''}`;
       const res = await fetch(endpoint);
-      const json = (await res.json()) as { apps?: FDroidSearchItem[]; error?: string };
-      if (!res.ok) throw new Error(json.error || 'Failed to fetch F-Droid catalog.');
+      const ct = res.headers.get('content-type') || '';
+      const json = ct.includes('application/json')
+        ? ((await res.json()) as { apps?: FDroidSearchItem[]; error?: string })
+        : null;
+      if (!res.ok || !json) throw new Error(json?.error || 'Failed to fetch F-Droid catalog.');
       setFdroidResults(json.apps || []);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Unable to search F-Droid catalog.');
@@ -232,9 +283,12 @@ export function AdminDashboardScreen() {
     setStatusMessage(null);
     try {
       const res = await fetch(`/api/fdroid/package/${encodeURIComponent(packageName)}?verifySha=1`);
-      const json = (await res.json()) as { package?: FDroidPackageDetail; error?: string };
-      if (!res.ok || !json.package) {
-        throw new Error(json.error || `Failed to load ${packageName} metadata.`);
+      const ct = res.headers.get('content-type') || '';
+      const json = ct.includes('application/json')
+        ? ((await res.json()) as { package?: FDroidPackageDetail; error?: string })
+        : null;
+      if (!res.ok || !json?.package) {
+        throw new Error(json?.error || `Failed to load ${packageName} metadata.`);
       }
       const saved = await adminImportFDroidApp(json.package, fdroidCategory || undefined);
       setStatusMessage(
@@ -266,8 +320,11 @@ export function AdminDashboardScreen() {
         setPackProgress(`Importing ${i + 1} / ${candidates.length}: ${item.name}...`);
         try {
           const pkgRes = await fetch(`/api/fdroid/package/${encodeURIComponent(item.packageName)}?verifySha=1`);
-          const pkgJson = (await pkgRes.json()) as { package?: FDroidPackageDetail };
-          if (pkgRes.ok && pkgJson.package && pkgJson.package.releases.length > 0) {
+          const ct = pkgRes.headers.get('content-type') || '';
+          const pkgJson = ct.includes('application/json')
+            ? ((await pkgRes.json()) as { package?: FDroidPackageDetail })
+            : null;
+          if (pkgRes.ok && pkgJson?.package && pkgJson.package.releases.length > 0) {
             await adminImportFDroidApp(pkgJson.package, fdroidCategory || undefined);
             importedCount += 1;
           }
@@ -564,19 +621,47 @@ export function AdminDashboardScreen() {
                       F-Droid Open-Source Importer ({fdroidResults.length} available)
                     </h1>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Browse hundreds of F-Droid apps by category or keyword and import them into your Firestore directory.
+                      APKHub developer apps always appear first. You can hide and remove all F-Droid apps in 1 click anytime.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(packProgress) || Boolean(importingPkg) || fdroidResults.length === 0}
-                    onClick={() => void handleImportVisibleBatch(20)}
-                    className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 inline-flex items-center gap-2 self-start sm:self-auto disabled:opacity-50"
-                  >
-                    <PackagePlus className="w-4 h-4" />
-                    {packProgress || 'Import Next 20 Apps'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                    {showFDroidCatalog ? (
+                      <button
+                        type="button"
+                        disabled={removingFDroid || Boolean(packProgress)}
+                        onClick={() => void handleRemoveAllFDroid()}
+                        className="px-4 py-2.5 rounded-xl border border-red-300 bg-red-50 text-red-800 text-xs font-semibold hover:bg-red-100 inline-flex items-center gap-2 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        {removingFDroid ? 'Removing F-Droid...' : 'Remove All F-Droid Apps'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={removingFDroid}
+                        onClick={() => void handleEnableFDroidCatalog()}
+                        className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        {removingFDroid ? 'Enabling...' : 'Enable F-Droid in Store'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={Boolean(packProgress) || Boolean(importingPkg) || fdroidResults.length === 0}
+                      onClick={() => void handleImportVisibleBatch(20)}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 inline-flex items-center gap-2 disabled:opacity-50"
+                    >
+                      <PackagePlus className="w-4 h-4" />
+                      {packProgress || 'Import Next 20 Apps'}
+                    </button>
+                  </div>
                 </div>
+
+                {!showFDroidCatalog && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                    F-Droid catalog is currently <strong>OFF</strong> for store visitors. Only APKHub developer apps are visible on Home &amp; Explore.
+                  </div>
+                )}
 
                 <form
                   onSubmit={(e) => {
@@ -691,45 +776,88 @@ export function AdminDashboardScreen() {
           )}
 
           {section === 'settings' && (
-            <section className="rounded-2xl border border-slate-200 bg-white p-6">
-              <h1 className="font-display font-bold text-lg text-slate-900 mb-4">Platform Settings</h1>
-              <form onSubmit={handleSaveSettings} className="space-y-4 max-w-lg">
-                <div>
-                  <label htmlFor="plat-name" className="block text-xs font-medium text-slate-700 mb-1">
-                    Platform Name
+            <div className="space-y-6">
+              <section className="rounded-2xl border border-slate-200 bg-white p-6">
+                <h1 className="font-display font-bold text-lg text-slate-900 mb-4">Platform Settings</h1>
+                <form onSubmit={handleSaveSettings} className="space-y-4 max-w-lg">
+                  <div>
+                    <label htmlFor="plat-name" className="block text-xs font-medium text-slate-700 mb-1">
+                      Platform Name
+                    </label>
+                    <input
+                      id="plat-name"
+                      type="text"
+                      value={platformName}
+                      onChange={(e) => setPlatformName(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={allowPublicDemoApps}
+                      onChange={(e) => setAllowPublicDemoApps(e.target.checked)}
+                    />
+                    Show demo showcase applications in public catalog
                   </label>
-                  <input
-                    id="plat-name"
-                    type="text"
-                    value={platformName}
-                    onChange={(e) => setPlatformName(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
-                  />
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={requireAdminReviewBeforePublish}
+                      onChange={(e) => setRequireAdminReviewBeforePublish(e.target.checked)}
+                    />
+                    Require manual administrator review before new listings become public
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={showFDroidCatalog}
+                      onChange={(e) => setShowFDroidCatalog(e.target.checked)}
+                    />
+                    Show F-Droid open-source apps after APKHub developer apps
+                  </label>
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800"
+                  >
+                    Save Settings
+                  </button>
+                </form>
+              </section>
+
+              <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3 max-w-2xl">
+                <h2 className="font-display font-bold text-base text-slate-900">
+                  F-Droid Catalog 1-Click Control
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  APKHub developers&apos; own apps are always prioritized first on Home and Explore. Use this 1-click button whenever you want to completely remove all F-Droid apps (both live catalog &amp; imported Firestore entries) from your store. Imported F-Droid apps currently in Firestore:{' '}
+                  <strong className="font-mono">{apps.filter((a) => a.sourceType === 'fdroid').length}</strong>.
+                </p>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  {showFDroidCatalog || apps.some((a) => a.sourceType === 'fdroid') ? (
+                    <button
+                      type="button"
+                      disabled={removingFDroid}
+                      onClick={() => void handleRemoveAllFDroid()}
+                      className="px-4 py-2.5 rounded-xl border border-red-300 bg-red-50 text-red-800 text-xs font-semibold hover:bg-red-100 inline-flex items-center gap-2 disabled:opacity-50"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      {removingFDroid ? 'Removing all F-Droid apps...' : 'Remove All F-Droid Apps (1-Click)'}
+                    </button>
+                  ) : null}
+                  {!showFDroidCatalog && (
+                    <button
+                      type="button"
+                      disabled={removingFDroid}
+                      onClick={() => void handleEnableFDroidCatalog()}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      {removingFDroid ? 'Enabling...' : 'Enable F-Droid Catalog (1-Click)'}
+                    </button>
+                  )}
                 </div>
-                <label className="flex items-center gap-2 text-sm text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={allowPublicDemoApps}
-                    onChange={(e) => setAllowPublicDemoApps(e.target.checked)}
-                  />
-                  Show demo showcase applications in public catalog
-                </label>
-                <label className="flex items-center gap-2 text-sm text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={requireAdminReviewBeforePublish}
-                    onChange={(e) => setRequireAdminReviewBeforePublish(e.target.checked)}
-                  />
-                  Require manual administrator review before new listings become public
-                </label>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800"
-                >
-                  Save Settings
-                </button>
-              </form>
-            </section>
+              </section>
+            </div>
           )}
         </div>
       </div>

@@ -330,6 +330,7 @@
         "platformName": { "type": "string", "maxLength": 64 },
         "allowPublicDemoApps": { "type": "boolean" },
         "requireAdminReviewBeforePublish": { "type": "boolean" },
+        "showFDroidCatalog": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["key", "platformName", "allowPublicDemoApps", "requireAdminReviewBeforePublish", "updatedAt"]

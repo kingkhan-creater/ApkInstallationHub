@@ -41,16 +41,25 @@ export function HomeScreen() {
     setLoading(true);
     setError(null);
     try {
-      const [res, fdroidRes] = await Promise.all([
-        fetchHomeCatalog(),
-        fetch('/api/fdroid/browse')
-          .then(async (r) => (r.ok ? ((await r.json()) as { apps?: FDroidSearchItem[] }) : { apps: [] }))
-          .catch(() => ({ apps: [] as FDroidSearchItem[] })),
-      ]);
+      const res = await fetchHomeCatalog();
 
-      const fdroidCards = (fdroidRes.apps || []).map(fdroidItemToAppCard);
+      let fdroidCards: AppCardItem[] = [];
+      if (res.showFDroidCatalog !== false) {
+        const fdroidRes = await fetch('/api/fdroid/browse')
+          .then(async (r) => {
+            const ct = r.headers.get('content-type') || '';
+            if (!r.ok || !ct.includes('application/json')) return { apps: [] as FDroidSearchItem[] };
+            return (await r.json()) as { apps?: FDroidSearchItem[] };
+          })
+          .catch(() => ({ apps: [] as FDroidSearchItem[] }));
+        fdroidCards = (fdroidRes.apps || []).map(fdroidItemToAppCard);
+      }
+
       const mergeWithLive = (primary: AppCardItem[], startIdx: number, count: number): AppCardItem[] => {
         const out = [...primary];
+        if (res.showFDroidCatalog === false || fdroidCards.length === 0) {
+          return out.slice(0, count);
+        }
         const seen = new Set(out.map((a) => a.packageName.toLowerCase()).filter(Boolean));
         for (let i = startIdx; i < fdroidCards.length && out.length < count; i += 1) {
           const candidate = fdroidCards[i];

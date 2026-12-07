@@ -48,6 +48,8 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesText).toContain('showOnHome');
     expect(rulesText).toContain('showRepoPublicly');
     expect(rulesText).toContain('sourceType');
+    expect(rulesText).toContain('showFDroidCatalog');
+    expect(blueprint.entities.PlatformSettings.properties.showFDroidCatalog).toBeDefined();
     expect(Object.keys(blueprint.firestore).length).toBeGreaterThanOrEqual(12);
   });
 });
